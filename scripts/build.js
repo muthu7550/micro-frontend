@@ -74,6 +74,9 @@ async function main() {
   // 3. Create vercel.json
   const vercelConfig = {
     version: 2,
+    framework: null,
+    buildCommand: "npm run build",
+    outputDirectory: "dist",
     rewrites: [
       { source: "/mfe-auth/:match*", destination: "/mfe-auth/:match*" },
       { source: "/mfe-products/:match*", destination: "/mfe-products/:match*" },
