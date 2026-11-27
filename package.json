@@ -1,0 +1,25 @@
+{
+  "name": "ecommerce-micro-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "shell",
+    "mfe-auth",
+    "mfe-products",
+    "mfe-orders",
+    "mfe-admin"
+  ],
+  "scripts": {
+    "start": "concurrently \"npm run start:shell\" \"npm run start:auth\" \"npm run start:products\" \"npm run start:orders\" \"npm run start:admin\"",
+    "start:shell": "npm run start --workspace=shell",
+    "start:auth": "npm run start --workspace=mfe-auth",
+    "start:products": "npm run start --workspace=mfe-products",
+    "start:orders": "npm run start --workspace=mfe-orders",
+    "start:admin": "npm run start --workspace=mfe-admin",
+    "build": "npm run build --workspace=mfe-auth && npm run build --workspace=mfe-products && npm run build --workspace=mfe-orders && npm run build --workspace=mfe-admin && npm run build --workspace=shell",
+    "install:all": "npm install"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.2"
+  }
+}
