@@ -2,14 +2,20 @@ const { ModuleFederationPlugin } = require("webpack").container;
 const HtmlWebpackPlugin = require("html-webpack-plugin");
 const path = require("path");
 
+const isProd = process.env.NODE_ENV === "production";
+
 module.exports = {
   entry: "./src/index.js",
-  mode: "development",
+  mode: isProd ? "production" : "development",
+  output: {
+    publicPath: "/",
+    clean: true,
+  },
   devServer: {
     port: 3000,
     historyApiFallback: true,
     headers: { "Access-Control-Allow-Origin": "*" },
-    client: { overlay: false }
+    client: { overlay: false },
   },
   resolve: { extensions: [".js", ".jsx"] },
   module: {
@@ -22,10 +28,10 @@ module.exports = {
     new ModuleFederationPlugin({
       name: "shell",
       remotes: {
-        mfeAuth: "mfeAuth@http://localhost:3001/remoteEntry.js",
-        mfeProducts: "mfeProducts@http://localhost:3002/remoteEntry.js",
-        mfeOrders: "mfeOrders@http://localhost:3003/remoteEntry.js",
-        mfeAdmin: "mfeAdmin@http://localhost:3004/remoteEntry.js",
+        mfeAuth: `mfeAuth@${process.env.MFE_AUTH_URL || (isProd ? "/mfe-auth" : "http://localhost:3001")}/remoteEntry.js`,
+        mfeProducts: `mfeProducts@${process.env.MFE_PRODUCTS_URL || (isProd ? "/mfe-products" : "http://localhost:3002")}/remoteEntry.js`,
+        mfeOrders: `mfeOrders@${process.env.MFE_ORDERS_URL || (isProd ? "/mfe-orders" : "http://localhost:3003")}/remoteEntry.js`,
+        mfeAdmin: `mfeAdmin@${process.env.MFE_ADMIN_URL || (isProd ? "/mfe-admin" : "http://localhost:3004")}/remoteEntry.js`,
       },
       shared: {
         react: { singleton: true, requiredVersion: "^18.2.0" },

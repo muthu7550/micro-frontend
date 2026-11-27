@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "rewrites": [
+    {
+      "source": "/mfe-auth/:match*",
+      "destination": "/mfe-auth/:match*"
+    },
+    {
+      "source": "/mfe-products/:match*",
+      "destination": "/mfe-products/:match*"
+    },
+    {
+      "source": "/mfe-orders/:match*",
+      "destination": "/mfe-orders/:match*"
+    },
+    {
+      "source": "/mfe-admin/:match*",
+      "destination": "/mfe-admin/:match*"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/index.html"
+    }
+  ]
+}
