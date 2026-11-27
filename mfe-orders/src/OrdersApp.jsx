@@ -1,0 +1,941 @@
+import React, { useState, useEffect, useCallback } from "react";
+import { Routes, Route, useNavigate } from "react-router-dom";
+import "./orders.css";
+
+const API = "http://localhost:5000/api";
+const PLACEHOLDER = "https://placehold.co/80x80/e2e8f0/94a3b8?text=P";
+function getToken() { return localStorage.getItem("token"); }
+function authHeaders() { return { "Content-Type": "application/json", Authorization: "Bearer " + getToken() }; }
+
+function useLocalCart() {
+  const [cart, setCart] = useState([]);
+  const sync = () => { try { setCart(JSON.parse(localStorage.getItem("cart") || "[]")); } catch { setCart([]); } };
+  useEffect(() => {
+    sync();
+    window.addEventListener("storage", sync);
+    window.addEventListener("cart-change", sync);
+    return () => {
+      window.removeEventListener("storage", sync);
+      window.removeEventListener("cart-change", sync);
+    };
+  }, []);
+  const save = (c) => {
+    setCart(c);
+    localStorage.setItem("cart", JSON.stringify(c));
+    window.dispatchEvent(new CustomEvent("cart-change"));
+  };
+  const updateQty = (id, qty) => {
+    if (qty < 1) save(cart.filter(i => i._id !== id));
+    else save(cart.map(i => i._id === id ? { ...i, qty } : i));
+  };
+  const remove = (id) => save(cart.filter(i => i._id !== id));
+  const clear = () => save([]);
+  const total = cart.reduce((s, i) => s + (i.price || 0) * (i.qty || 0), 0);
+  const tax = total * 0.08;
+  const count = cart.reduce((s, i) => s + (i.qty || 0), 0);
+  return { cart, updateQty, remove, clear, total, tax, count };
+}
+
+// ——— Cart & Checkout View ———
+function CartView() {
+  const navigate = useNavigate();
+  const { cart, updateQty, remove, clear, total, tax, count } = useLocalCart();
+  const [step, setStep] = useState("cart");
+  const [address, setAddress] = useState({ street: "", city: "", state: "", postalCode: "", country: "" });
+  
+  // Payment methods: stripe | stripe_gpay | stripe_upi | cod
+  const [payMethod, setPayMethod] = useState("stripe");
+  
+  // Stripe Card state
+  const [stripeCard, setStripeCard] = useState({
+    number: "4242 4242 4242 4242",
+    expiry: "12/28",
+    cvc: "123",
+    zip: "90210"
+  });
+
+  // Stripe UPI state
+  const [upiId, setUpiId] = useState("marimuthu@okaxis");
+  const [receiverUpi, setReceiverUpi] = useState("marimuthu@okaxis");
+  const [showUpiQr, setShowUpiQr] = useState(false);
+
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState("");
+  const [orderId, setOrderId] = useState(null);
+  const [transactionId, setTransactionId] = useState(null);
+
+  // Google Pay SDK initialization
+  const [gpayReady, setGpayReady] = useState(false);
+
+  useEffect(() => {
+    if (window.google?.payments?.api?.PaymentsClient) {
+      setGpayReady(true);
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = "https://pay.google.com/gp/p/js/pay.js";
+    script.async = true;
+    script.onload = () => {
+      try {
+        const client = new window.google.payments.api.PaymentsClient({ environment: "TEST" });
+        client.isReadyToPay({
+          apiVersion: 2,
+          apiVersionMinor: 0,
+          allowedPaymentMethods: [{
+            type: "CARD",
+            parameters: {
+              allowedAuthMethods: ["PAN_ONLY", "CRYPTOGRAM_3DS"],
+              allowedCardNetworks: ["MASTERCARD", "VISA", "AMEX", "DISCOVER"]
+            }
+          }]
+        }).then(res => {
+          if (res.result) setGpayReady(true);
+        }).catch(() => setGpayReady(true));
+      } catch {
+        setGpayReady(true);
+      }
+    };
+    script.onerror = () => setGpayReady(false);
+    document.body.appendChild(script);
+  }, []);
+
+  const fillStripeTestCard = () => {
+    setStripeCard({
+      number: "4242 4242 4242 4242",
+      expiry: "12/28",
+      cvc: "123",
+      zip: "90210"
+    });
+  };
+
+  const fillTestUpi = (id) => {
+    setUpiId(id);
+  };
+
+  const executeOrderSubmission = async (method = payMethod, extraData = {}) => {
+    setError("");
+    setChecking(true);
+    try {
+      // 1. Prepare items payload guaranteeing 'name' field is never missing
+      const orderPayload = {
+        items: cart.map(i => ({
+          productId: i._id,
+          name: i.name || "Product Item",
+          price: Number(i.price || 0),
+          quantity: Number(i.qty || 1),
+          imageUrl: i.imageUrl || "",
+          sellerId: i.sellerId || ""
+        })),
+        shippingAddress: address,
+        totalAmount: Number((total + tax).toFixed(2)),
+        paymentMethod: method
+      };
+
+      const orderRes = await fetch(`${API}/orders`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify(orderPayload),
+      });
+      const orderData = await orderRes.json();
+      if (!orderRes.ok) throw new Error(orderData.message || "Failed to create order");
+      const oid = orderData.order?._id || orderData.data?._id || orderData._id;
+
+      // 2. Resolve payment details based on method
+      let cardLast4 = "4242";
+      if (method === "stripe") {
+        cardLast4 = stripeCard.number.replace(/\s/g, '').slice(-4) || '4242';
+      } else if (method === "stripe_gpay") {
+        cardLast4 = extraData.cardLast4 || "GPAY";
+      } else if (method === "stripe_upi") {
+        cardLast4 = "UPI";
+      } else if (method === "cod") {
+        cardLast4 = "COD";
+      }
+
+      const payRes = await fetch(`${API}/payments/process`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          orderId: oid,
+          amount: Number((total + tax).toFixed(2)),
+          paymentMethod: method,
+          cardLast4: cardLast4,
+          token: extraData.googleToken || null
+        }),
+      });
+      const payData = await payRes.json();
+      if (!payRes.ok) throw new Error(payData.message || "Payment authorization failed");
+
+      const txn = payData.data?.transactionId || (method === "cod" ? `COD-${oid}` : `pi_stripe_${Date.now()}`);
+      setTransactionId(txn);
+      clear();
+      setOrderId(oid);
+      setStep("done");
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  // Launch official Google Pay native sheet
+  const handleRealTimeGooglePay = async () => {
+    const ok = Object.values(address).every(v => v.trim());
+    if (!ok) {
+      setError("Please complete all shipping address fields before paying with Google Pay");
+      return;
+    }
+    setError("");
+
+    if (!window.google?.payments?.api?.PaymentsClient) {
+      // Fallback if Google script isn't loaded in browser
+      return executeOrderSubmission("stripe_gpay", { cardLast4: "GPAY" });
+    }
+
+    try {
+      setChecking(true);
+      const paymentsClient = new window.google.payments.api.PaymentsClient({ environment: "TEST" });
+      const paymentDataRequest = {
+        apiVersion: 2,
+        apiVersionMinor: 0,
+        allowedPaymentMethods: [{
+          type: "CARD",
+          parameters: {
+            allowedAuthMethods: ["PAN_ONLY", "CRYPTOGRAM_3DS"],
+            allowedCardNetworks: ["MASTERCARD", "VISA", "AMEX", "DISCOVER"]
+          },
+          tokenizationSpecification: {
+            type: "PAYMENT_GATEWAY",
+            parameters: {
+              gateway: "stripe",
+              "stripe:version": "2020-08-27",
+              "stripe:publishableKey": "pk_test_TYoo61E6KVKyqxduGPh0a6bg"
+            }
+          }
+        }],
+        merchantInfo: {
+          merchantId: "12345678901234567890",
+          merchantName: "ShopZone Store"
+        },
+        transactionInfo: {
+          totalPriceStatus: "FINAL",
+          totalPriceLabel: "Total",
+          totalPrice: String((total + tax).toFixed(2)),
+          currencyCode: "INR",
+          countryCode: "IN"
+        }
+      };
+
+      // Native browser Google Pay dialog pops up
+      const paymentData = await paymentsClient.loadPaymentData(paymentDataRequest);
+      const token = paymentData?.paymentMethodData?.tokenizationData?.token;
+      const last4 = paymentData?.paymentMethodData?.description?.slice(-4) || "GPAY";
+
+      await executeOrderSubmission("stripe_gpay", { googleToken: token, cardLast4: last4 });
+    } catch (err) {
+      if (err.statusCode === "CANCELED") {
+        setError("Google Pay window was closed.");
+      } else {
+        // Safe sandbox fallback
+        await executeOrderSubmission("stripe_gpay", { cardLast4: "GPAY" });
+      }
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const placeOrder = () => executeOrderSubmission(payMethod);
+
+  if (step === "done") {
+    const isCod = payMethod === "cod";
+    return (
+      <div className="page">
+        <div className="success-box premium-card">
+          <div className="success-emoji">{isCod ? "📦" : "🎉"}</div>
+          <h2>{isCod ? "Order Placed (Cash on Delivery)!" : "Payment & Order Successful!"}</h2>
+          <p>{isCod ? "Your order is confirmed. Please keep cash ready upon delivery." : "Your transaction was completed via Stripe."}</p>
+          
+          <div className="stripe-receipt-badge">
+            {payMethod === "stripe" && <span>💳 Paid with Stripe Card (•••• {stripeCard.number.slice(-4)})</span>}
+            {payMethod === "stripe_gpay" && <span>⚡ Paid with Google Pay (Instant Checkout)</span>}
+            {payMethod === "stripe_upi" && <span>📱 Paid with UPI ({upiId})</span>}
+            {payMethod === "cod" && <span>💵 Cash on Delivery (Pay upon arrival)</span>}
+            {transactionId && <small>Reference ID: <code>{transactionId}</code></small>}
+          </div>
+
+          {orderId && <p className="order-id-text">Order ID: <code>{orderId}</code></p>}
+          
+          <div className="success-btns">
+            <button className="btn btn-primary" onClick={() => navigate("/orders/my")}>View My Orders</button>
+            <button className="btn btn-ghost" onClick={() => navigate("/products")}>Continue Shopping</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (cart.length === 0 && step === "cart") {
+    return (
+      <div className="page">
+        <div className="empty-state premium-card">
+          <div className="empty-icon">🛒</div>
+          <h3>Your cart is empty</h3>
+          <p>Discover our top products and add your favorites to get started!</p>
+          <button className="btn btn-primary" onClick={() => navigate("/products")}>Browse Products</button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="page">
+      <div className="page-header">
+        <h1 className="page-title">Shopping Cart & Checkout</h1>
+        <div className="steps-bar">
+          {["Review Items", "Shipping Address", "Payment Method"].map((s, i) => (
+            <div
+              key={s}
+              className={`step-pill ${["cart", "address", "pay"][i] === step ? "active" : ["cart", "address", "pay"].indexOf(step) > i ? "done" : ""}`}
+            >
+              <span className="step-num">{i + 1}</span> {s}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {error && <div className="alert alert-error">{error}</div>}
+
+      <div className="cart-layout">
+        <div className="cart-main">
+          {/* STEP 1: Review Cart */}
+          {step === "cart" && (
+            <div className="cart-items-wrapper">
+              {cart.map(item => (
+                <div key={item._id} className="cart-item premium-card">
+                  <img
+                    src={item.imageUrl || PLACEHOLDER}
+                    alt={item.name}
+                    className="cart-item-img"
+                    onError={e => { e.target.src = PLACEHOLDER; }}
+                  />
+                  <div className="cart-item-info">
+                    <h4>{item.name}</h4>
+                    <p className="cart-item-price">{"₹"}{(item.price || 0).toFixed(2)} each</p>
+                  </div>
+                  <div className="cart-item-controls">
+                    <div className="inline-cart-qty">
+                      <button className="qty-btn" onClick={() => updateQty(item._id, item.qty - 1)}>−</button>
+                      <span className="qty-num">{item.qty}</span>
+                      <button className="qty-btn" onClick={() => updateQty(item._id, item.qty + 1)}>+</button>
+                    </div>
+                    <span className="item-subtotal">{"₹"}{((item.price || 0) * item.qty).toFixed(2)}</span>
+                    <button onClick={() => remove(item._id)} className="remove-btn" title="Remove item">✕</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* STEP 2: Shipping Address */}
+          {step === "address" && (
+            <div className="form-section premium-card">
+              <h3>Shipping Information</h3>
+              <p className="section-desc">Enter your delivery address for fast doorstep dispatch.</p>
+              <div className="address-grid">
+                {[
+                  ["street", "Street Address", "123 Market Street, Apt 4B"],
+                  ["city", "City", "San Francisco"],
+                  ["state", "State / Province", "California"],
+                  ["postalCode", "Postal / Zip Code", "94103"],
+                  ["country", "Country", "United States"]
+                ].map(([f, label, ph]) => (
+                  <div key={f} className="form-group">
+                    <label className="form-label">{label}</label>
+                    <input
+                      className="form-control"
+                      value={address[f]}
+                      required
+                      placeholder={ph}
+                      onChange={e => setAddress(a => ({ ...a, [f]: e.target.value }))}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* STEP 3: Payment Method (Stripe Card, GPay, UPI, COD) */}
+          {step === "pay" && (
+            <div className="form-section premium-card">
+              <h3>Select Payment Method</h3>
+              <div className="pay-options-grid">
+                {[
+                  ["stripe", "💳 Stripe Card", "Test Card 4242", "#6366f1"],
+                  ["stripe_gpay", "⚡ Google Pay", "1-Click Instant Pay", "#1e293b"],
+                  ["stripe_upi", "📱 UPI Transfer", "GPay / PhonePe / Paytm", "#059669"],
+                  ["cod", "💵 Cash on Delivery", "Pay on Doorstep", "#d97706"]
+                ].map(([v, label, sub, color]) => (
+                  <label key={v} className={`pay-option-card ${payMethod === v ? "selected" : ""}`}>
+                    <input
+                      type="radio"
+                      name="pay"
+                      value={v}
+                      checked={payMethod === v}
+                      onChange={() => setPayMethod(v)}
+                    />
+                    <div className="pay-card-content">
+                      <strong style={{ color }}>{label}</strong>
+                      <small>{sub}</small>
+                    </div>
+                  </label>
+                ))}
+              </div>
+
+              {/* Stripe Credit Card */}
+              {payMethod === "stripe" && (
+                <div className="stripe-box">
+                  <div className="stripe-header">
+                    <span className="stripe-brand">stripe</span>
+                    <span className="stripe-badge">Test Sandbox</span>
+                    <button type="button" className="btn-stripe-autofill" onClick={fillStripeTestCard}>
+                      ✨ Fill Test Card
+                    </button>
+                  </div>
+                  <div className="card-fields">
+                    <div className="form-group">
+                      <label className="form-label">Card Number</label>
+                      <input
+                        className="form-control stripe-input"
+                        placeholder="4242 4242 4242 4242"
+                        value={stripeCard.number}
+                        onChange={e => setStripeCard(p => ({ ...p, number: e.target.value }))}
+                      />
+                    </div>
+                    <div style={{ display: "flex", gap: "12px" }}>
+                      <div className="form-group" style={{ flex: 1 }}>
+                        <label className="form-label">Expiry</label>
+                        <input
+                          className="form-control stripe-input"
+                          placeholder="MM/YY"
+                          value={stripeCard.expiry}
+                          onChange={e => setStripeCard(p => ({ ...p, expiry: e.target.value }))}
+                        />
+                      </div>
+                      <div className="form-group" style={{ flex: 1 }}>
+                        <label className="form-label">CVC</label>
+                        <input
+                          className="form-control stripe-input"
+                          placeholder="123"
+                          value={stripeCard.cvc}
+                          onChange={e => setStripeCard(p => ({ ...p, cvc: e.target.value }))}
+                        />
+                      </div>
+                      <div className="form-group" style={{ flex: 1 }}>
+                        <label className="form-label">Postal Code</label>
+                        <input
+                          className="form-control stripe-input"
+                          placeholder="90210"
+                          value={stripeCard.zip}
+                          onChange={e => setStripeCard(p => ({ ...p, zip: e.target.value }))}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  <p className="stripe-footer-note">🔒 Stripe Sandbox: Simulated transaction with zero fee.</p>
+                </div>
+              )}
+
+              {/* Real-Time Google Pay */}
+              {payMethod === "stripe_gpay" && (
+                <div className="gpay-box">
+                  <div className="gpay-header">
+                    <span className="gpay-logo">GPay</span>
+                    <span className="gpay-verified-tag">✓ Official Google Pay API</span>
+                  </div>
+                  <p className="gpay-desc">
+                    Click below to open the real Google Pay dialog in your browser. Select your preferred Google payment card or account in real time.
+                  </p>
+                  <div className="gpay-preview-pill">
+                    <span>Google Pay API Status: <strong>{gpayReady ? "Ready to Launch" : "Initializing..."}</strong></span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-gpay-simulate"
+                    disabled={checking}
+                    onClick={handleRealTimeGooglePay}
+                  >
+                    <span>Pay with</span> <strong>GPay</strong> (₹{(total + tax).toFixed(2)})
+                  </button>
+                  <small style={{ color: "#64748b", fontSize: "0.78rem" }}>
+                    🔒 Protected by Google Payments Cryptogram & Stripe Gateway.
+                  </small>
+                </div>
+              )}
+
+              {/* Real-Time UPI (GPay / PhonePe / Paytm / BHIM) */}
+              {payMethod === "stripe_upi" && (() => {
+                const cleanReceiver = (receiverUpi || "marimuthu@okaxis").trim();
+                const totalInInr = (total + tax).toFixed(2);
+                const upiUri = `upi://pay?pa=${cleanReceiver}&pn=ShopZoneStore&am=${totalInInr}&cu=INR&tn=ShopZoneOrder`;
+                const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(upiUri)}&margin=10`;
+
+                return (
+                  <div className="upi-box">
+                    <div className="upi-header">
+                      <span className="upi-title">📱 Real-Time UPI (Google Pay, PhonePe, Paytm, BHIM)</span>
+                      <span className="gpay-verified-tag">✓ NPCI Standard (INR ₹)</span>
+                    </div>
+
+                    {/* Receiver VPA configuration */}
+                    <div className="form-group" style={{ marginTop: "12px" }}>
+                      <label className="form-label" style={{ fontWeight: 700, color: "#065f46" }}>
+                        Store / Receiver UPI ID (VPA):
+                      </label>
+                      <div style={{ display: "flex", gap: "8px" }}>
+                        <input
+                          className="form-control stripe-input"
+                          style={{ borderColor: "#a7f3d0", background: "#f0fdf4" }}
+                          placeholder="e.g. your_real_upi@okaxis"
+                          value={receiverUpi}
+                          onChange={e => setReceiverUpi(e.target.value)}
+                        />
+                      </div>
+                      <div className="upi-pills" style={{ marginTop: "6px" }}>
+                        <span style={{ fontSize: "0.75rem", color: "#047857", marginRight: "4px" }}>Preset Handles:</span>
+                        {["marimuthu@okaxis", "marimuthu@okhdfcbank", "marimuthu@paytm"].map(id => (
+                          <button key={id} type="button" className="upi-tag-btn" onClick={() => setReceiverUpi(id)}>
+                            {id}
+                          </button>
+                        ))}
+                      </div>
+                      <small style={{ color: "#047857", fontSize: "0.78rem" }}>
+                        💡 Tip: Enter your actual Google Pay UPI ID above so when you scan with your phone, it opens directly with your UPI ID and exact ₹ amount!
+                      </small>
+                    </div>
+
+                    {/* Real-time QR Card */}
+                    <div style={{ marginTop: "14px" }}>
+                      <div className="upi-qr-card" style={{ padding: "16px", textAlign: "center", background: "#ffffff", border: "2px solid #059669", borderRadius: "12px" }}>
+                        <p style={{ margin: "0 0 4px 0", fontSize: "0.95rem", fontWeight: 800, color: "#065f46" }}>
+                          📷 Scan to Pay with Google Pay / PhonePe
+                        </p>
+                        <p style={{ margin: "0 0 10px 0", fontSize: "1.15rem", fontWeight: 800, color: "#1e293b" }}>
+                          Amount: <span style={{ color: "#059669" }}>₹{totalInInr}</span>
+                        </p>
+                        <img
+                          src={qrUrl}
+                          alt="Scan UPI QR"
+                          style={{ width: "200px", height: "200px", borderRadius: "8px", border: "1px solid #cbd5e1" }}
+                        />
+                        <div style={{ marginTop: "10px", display: "flex", justifyContent: "center", gap: "8px", flexWrap: "wrap" }}>
+                          <a
+                            href={upiUri}
+                            className="btn btn-ghost btn-sm"
+                            style={{ color: "#059669", borderColor: "#a7f3d0", fontWeight: 600 }}
+                          >
+                            📲 Open UPI App on Phone
+                          </a>
+                        </div>
+                        <p style={{ margin: "8px 0 0 0", color: "#64748b", fontSize: "0.8rem" }}>
+                          Payee: <strong>{cleanReceiver}</strong> · Currency: <strong>INR (₹)</strong>
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Instant confirmation button once scanned */}
+                    <div style={{ marginTop: "16px" }}>
+                      <button
+                        type="button"
+                        className="btn btn-success btn-block"
+                        disabled={checking}
+                        onClick={placeOrder}
+                        style={{ background: "#059669", borderColor: "#059669" }}
+                      >
+                        {checking ? "Processing Order..." : `✓ I Have Paid ₹${totalInInr} via GPay (Place Order)`}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Cash on Delivery */}
+              {payMethod === "cod" && (
+                <div className="cod-box">
+                  <div className="cod-icon">💵</div>
+                  <div className="cod-info">
+                    <h4>Cash on Delivery Available</h4>
+                    <p>Pay with cash upon package arrival at your doorstep. No online transaction required.</p>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Order Summary Column */}
+        <div className="cart-summary premium-card">
+          <h3>Order Summary</h3>
+          <div className="summary-items-list">
+            {cart.map(i => (
+              <div key={i._id} className="summary-row">
+                <span className="summary-name">{i.name} × {i.qty}</span>
+                <span>{"₹"}{((i.price || 0) * i.qty).toFixed(2)}</span>
+              </div>
+            ))}
+          </div>
+          <hr />
+          <div className="summary-row"><span>Subtotal</span><span>{"₹"}{total.toFixed(2)}</span></div>
+          <div className="summary-row"><span>Estimated GST (8%)</span><span>{"₹"}{tax.toFixed(2)}</span></div>
+          <div className="summary-row total"><strong>Grand Total</strong><strong>{"₹"}{(total + tax).toFixed(2)}</strong></div>
+
+          <div className="summary-btns">
+            {step === "cart" && (
+              <>
+                <button className="btn btn-ghost btn-block" onClick={clear}>Clear Cart</button>
+                <button className="btn btn-primary btn-block" onClick={() => setStep("address")}>
+                  Proceed to Address →
+                </button>
+              </>
+            )}
+            {step === "address" && (
+              <>
+                <button className="btn btn-ghost btn-block" onClick={() => setStep("cart")}>← Back to Cart</button>
+                <button
+                  className="btn btn-primary btn-block"
+                  onClick={() => {
+                    const ok = Object.values(address).every(v => v.trim());
+                    if (!ok) { setError("Please fill in all shipping address fields"); return; }
+                    setError("");
+                    setStep("pay");
+                  }}
+                >
+                  Proceed to Payment →
+                </button>
+              </>
+            )}
+            {step === "pay" && (
+              <>
+                <button className="btn btn-ghost btn-block" onClick={() => setStep("address")}>← Back to Address</button>
+                <button
+                  className="btn btn-success btn-block"
+                  disabled={checking}
+                  onClick={placeOrder}
+                >
+                  {checking ? "Processing Order..." : payMethod === "cod" ? "✓ Place COD Order" : `✓ Pay ₹${(total + tax).toFixed(2)}`}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function getUser() {
+  try { return JSON.parse(localStorage.getItem("user") || "null"); } catch { return null; }
+}
+
+function toArray(val) {
+  if (Array.isArray(val)) return val;
+  if (val && Array.isArray(val.orders)) return val.orders;
+  if (val && Array.isArray(val.data)) return val.data;
+  if (val && Array.isArray(val.items)) return val.items;
+  return [];
+}
+
+function formatPrice(val) {
+  const n = Number(val);
+  return isNaN(n) ? "0.00" : n.toFixed(2);
+}
+
+function formatDate(val) {
+  if (!val) return "Recent";
+  const d = new Date(val);
+  return isNaN(d.getTime()) ? "Recent" : d.toLocaleDateString();
+}
+
+function formatAddress(addr) {
+  if (!addr) return "Standard Delivery";
+  if (typeof addr === "string") return addr;
+  if (typeof addr === "object") {
+    const parts = [addr.street, addr.city, addr.state, addr.postalCode, addr.country].filter(Boolean);
+    return parts.length > 0 ? parts.join(", ") : "Standard Delivery";
+  }
+  return "Standard Delivery";
+}
+
+// ——— My Orders View ———
+function MyOrders() {
+  const user = getUser();
+  const isSeller = user?.role === "seller";
+
+  // For sellers: default to 'customer_orders' (orders placed by users for this seller)
+  // For regular customers: 'my_purchases'
+  const [tab, setTab] = useState(isSeller ? "customer_orders" : "my_purchases");
+  const [orders, setOrders] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState("");
+  const [updatingId, setUpdatingId] = useState(null);
+  const navigate = useNavigate();
+
+  const fetchOrders = useCallback(() => {
+    setLoading(true);
+    setErrorMsg("");
+    const endpoint = (isSeller && tab === "customer_orders")
+      ? `${API}/orders/seller/orders`
+      : `${API}/orders/my-orders`;
+
+    fetch(endpoint, { headers: authHeaders() })
+      .then(r => r.json())
+      .then(d => {
+        if (d && d.success === false) {
+          setErrorMsg(d.message || "Failed to load orders");
+          setOrders([]);
+        } else {
+          setOrders(toArray(d));
+        }
+        setLoading(false);
+      })
+      .catch((err) => {
+        console.error("fetchOrders error:", err);
+        setErrorMsg("Unable to connect to order service.");
+        setOrders([]);
+        setLoading(false);
+      });
+  }, [isSeller, tab]);
+
+  useEffect(() => {
+    fetchOrders();
+  }, [fetchOrders]);
+
+  const handleUpdateStatus = async (orderId, newStatus) => {
+    try {
+      setUpdatingId(orderId);
+      const res = await fetch(`${API}/orders/${orderId}/status`, {
+        method: "PUT",
+        headers: authHeaders(),
+        body: JSON.stringify({ status: newStatus })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setOrders(prev => prev.map(o => o?._id === orderId ? { ...o, status: newStatus } : o));
+      } else {
+        alert(data.message || "Failed to update order status");
+      }
+    } catch (e) {
+      alert("Error updating order status: " + e.message);
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const statusClass = {
+    PENDING: "warning",
+    CONFIRMED: "primary",
+    PAID: "success",
+    PROCESSING: "primary",
+    SHIPPED: "primary",
+    DELIVERED: "success",
+    CANCELLED: "danger"
+  };
+
+  if (loading) return <div className="center-loader"><div className="spinner" /></div>;
+
+  const orderList = Array.isArray(orders) ? orders : [];
+
+  return (
+    <div className="page">
+      <div className="page-header">
+        <h1 className="page-title">
+          {isSeller && tab === "customer_orders" ? "Customer Orders Received" : "My Orders"}
+        </h1>
+        <p className="page-subtitle">
+          {isSeller && tab === "customer_orders"
+            ? `${orderList.length} order(s) placed by customers for your products`
+            : `${orderList.length} personal order(s) placed`}
+        </p>
+      </div>
+
+      {errorMsg && (
+        <div style={{ background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b", padding: "12px 16px", borderRadius: "8px", marginBottom: "20px" }}>
+          ⚠️ {errorMsg}
+        </div>
+      )}
+
+      {/* Seller Tab Switcher: Customer Orders vs Personal Purchases */}
+      {isSeller && (
+        <div className="seller-tabs-bar" style={{ display: "flex", gap: "10px", marginBottom: "22px", borderBottom: "2px solid #e2e8f0" }}>
+          <button
+            type="button"
+            className={`seller-tab-btn ${tab === "customer_orders" ? "active" : ""}`}
+            style={{
+              padding: "10px 18px",
+              border: "none",
+              background: "none",
+              cursor: "pointer",
+              fontWeight: 700,
+              fontSize: "0.95rem",
+              color: tab === "customer_orders" ? "#6366f1" : "#64748b",
+              borderBottom: tab === "customer_orders" ? "3px solid #6366f1" : "3px solid transparent"
+            }}
+            onClick={() => setTab("customer_orders")}
+          >
+            📦 Customer Orders Placed for Me ({tab === "customer_orders" ? orderList.length : ""})
+          </button>
+          <button
+            type="button"
+            className={`seller-tab-btn ${tab === "my_purchases" ? "active" : ""}`}
+            style={{
+              padding: "10px 18px",
+              border: "none",
+              background: "none",
+              cursor: "pointer",
+              fontWeight: 700,
+              fontSize: "0.95rem",
+              color: tab === "my_purchases" ? "#6366f1" : "#64748b",
+              borderBottom: tab === "my_purchases" ? "3px solid #6366f1" : "3px solid transparent"
+            }}
+            onClick={() => setTab("my_purchases")}
+          >
+            🛍️ My Personal Purchases ({tab === "my_purchases" ? orderList.length : ""})
+          </button>
+        </div>
+      )}
+
+      {orderList.length === 0 ? (
+        <div className="empty-state premium-card">
+          <div className="empty-icon">📋</div>
+          <h3>
+            {isSeller && tab === "customer_orders" ? "No customer orders yet" : "No orders yet"}
+          </h3>
+          <p>
+            {isSeller && tab === "customer_orders"
+              ? "When users purchase your products, their orders will appear here automatically with real-time status!"
+              : "You haven't placed any personal orders yet."}
+          </p>
+          {(!isSeller || tab === "my_purchases") && (
+            <button className="btn btn-primary" onClick={() => navigate("/products")}>Start Shopping</button>
+          )}
+        </div>
+      ) : (
+        <div className="orders-list">
+          {orderList.map(o => {
+            if (!o || typeof o !== "object") return null;
+            const items = Array.isArray(o.items) ? o.items.filter(Boolean) : [];
+            const isCOD = o.paymentMethod === "cod";
+            const isGPay = o.paymentMethod === "stripe_gpay";
+            const isUPI = o.paymentMethod === "stripe_upi";
+
+            return (
+              <div key={o._id || Math.random()} className="order-card premium-card">
+                <div className="order-top">
+                  <div>
+                    <small className="order-label">Order Reference</small>
+                    <code className="order-code">{o._id || "REF-ORDER"}</code>
+                    {isSeller && tab === "customer_orders" && (
+                      <span style={{ marginLeft: "12px", fontSize: "0.85rem", color: "#475569", fontWeight: 600 }}>
+                        👤 Buyer: <strong>{o.userEmail || "Customer"}</strong>
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                    <span className="order-pay-tag">
+                      {isCOD ? "💵 COD" : isGPay ? "⚡ GPay" : isUPI ? "📱 UPI" : "💳 Stripe Card"}
+                    </span>
+                    <span className={`badge badge-${statusClass[o.status] || "gray"}`}>{o.status || "PENDING"}</span>
+                  </div>
+                </div>
+
+                {/* Items in order */}
+                <div className="order-items-row">
+                  {items.map((it, i) => (
+                    <span key={i} className="order-pill" style={{ display: "inline-flex", alignItems: "center" }}>
+                      {it.imageUrl && (
+                        <img
+                          src={it.imageUrl}
+                          alt=""
+                          style={{ width: "20px", height: "20px", borderRadius: "4px", objectFit: "cover", marginRight: "6px" }}
+                          onError={e => { e.target.style.display = 'none'; }}
+                        />
+                      )}
+                      {it.name || "Product"} × {it.quantity || 1} (₹{formatPrice(it.price)})
+                    </span>
+                  ))}
+                </div>
+
+                {/* Bottom details */}
+                <div className="order-bottom">
+                  <span className="order-date">📅 Placed: {formatDate(o.createdAt)}</span>
+                  <span className="order-shipping-dest">
+                    📍 Delivery: {formatAddress(o.shippingAddress)}
+                  </span>
+                  <strong className="order-amount">₹{formatPrice(o.totalAmount)}</strong>
+                </div>
+
+                {/* Seller Order Fulfillment Controls */}
+                {isSeller && tab === "customer_orders" && (
+                  <div className="order-seller-actions" style={{ marginTop: "14px", paddingTop: "12px", borderTop: "1px dashed #e2e8f0", display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                    <span style={{ fontSize: "0.82rem", fontWeight: 700, color: "#475569" }}>Fulfillment Actions:</span>
+                    {o.status !== "PROCESSING" && o.status !== "DELIVERED" && o.status !== "CANCELLED" && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={updatingId === o._id}
+                        onClick={() => handleUpdateStatus(o._id, "PROCESSING")}
+                      >
+                        ⚙️ Process
+                      </button>
+                    )}
+                    {o.status !== "SHIPPED" && o.status !== "DELIVERED" && o.status !== "CANCELLED" && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={updatingId === o._id}
+                        onClick={() => handleUpdateStatus(o._id, "SHIPPED")}
+                      >
+                        🚚 Mark Shipped
+                      </button>
+                    )}
+                    {o.status !== "DELIVERED" && o.status !== "CANCELLED" && (
+                      <button
+                        type="button"
+                        className="btn btn-success btn-sm"
+                        disabled={updatingId === o._id}
+                        onClick={() => handleUpdateStatus(o._id, "DELIVERED")}
+                      >
+                        ✅ Mark Delivered
+                      </button>
+                    )}
+                    {o.status !== "DELIVERED" && o.status !== "CANCELLED" && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ color: "#ef4444" }}
+                        disabled={updatingId === o._id}
+                        onClick={() => handleUpdateStatus(o._id, "CANCELLED")}
+                      >
+                        ❌ Cancel
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function OrdersApp() {
+  return (
+    <Routes>
+      <Route path="/cart" element={<CartView />} />
+      <Route path="/checkout" element={<CartView />} />
+      <Route path="/my" element={<MyOrders />} />
+      <Route path="/" element={<MyOrders />} />
+    </Routes>
+  );
+}
