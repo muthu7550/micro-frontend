@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Routes, Route, useNavigate } from "react-router-dom";
+import { io } from "socket.io-client";
 import "./orders.css";
 
 const API = (typeof process !== "undefined" && process.env.REACT_APP_API_URL) || "https://microservices-mu.vercel.app/api";
+const SOCKET_URL = (typeof process !== "undefined" && process.env.REACT_APP_SOCKET_URL) || "https://microservices-mu.vercel.app";
 const PLACEHOLDER = "https://placehold.co/80x80/e2e8f0/94a3b8?text=P";
 function getToken() { return localStorage.getItem("token"); }
 function authHeaders() { return { "Content-Type": "application/json", Authorization: "Bearer " + getToken() }; }
@@ -1177,22 +1179,35 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
     fetchTicket();
   }, [fetchTicket]);
 
-  // Real-time polling while drawer is open
+  // Real-time WebSocket synchronization (no polling)
   useEffect(() => {
-    const timer = setInterval(() => {
-      if (ticket?._id) {
-        fetch(`${API}/support/tickets/${ticket._id}`, { headers: authHeaders() })
-          .then(r => r.json())
-          .then(d => {
-            if (d?.data) {
-              setTicket(d.data);
-              if (onTicketUpdated) onTicketUpdated(resolvedOrderId, d.data);
-            }
-          })
-          .catch(() => {});
+    if (!ticket?._id && !resolvedOrderId) return;
+    let socket;
+    try {
+      socket = io(SOCKET_URL, {
+        transports: ["websocket", "polling"],
+        reconnectionAttempts: 5
+      });
+
+      const activeId = ticket?._id || resolvedOrderId;
+      socket.emit("join_ticket", activeId);
+      if (resolvedOrderId && resolvedOrderId !== activeId) {
+        socket.emit("join_ticket", resolvedOrderId);
       }
-    }, 3000);
-    return () => clearInterval(timer);
+
+      socket.on("ticket_updated", (updated) => {
+        if (updated && (updated._id === ticket?._id || updated.orderId === resolvedOrderId)) {
+          setTicket(updated);
+          if (onTicketUpdated) onTicketUpdated(resolvedOrderId, updated);
+        }
+      });
+    } catch (err) {
+      console.warn("Socket initialization notice:", err);
+    }
+
+    return () => {
+      if (socket) socket.disconnect();
+    };
   }, [ticket?._id, resolvedOrderId, onTicketUpdated]);
 
   useEffect(() => {
@@ -1232,16 +1247,31 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
     const textToSend = msgInput.trim();
     setMsgInput("");
     setSending(true);
+
+    // Optimistically append customer message for immediate UI response
+    const optimisticMsg = {
+      sender: "customer",
+      senderName: "You",
+      text: textToSend,
+      timestamp: new Date()
+    };
+    setTicket(prev => prev ? { ...prev, messages: [...(prev.messages || []), optimisticMsg] } : prev);
+
     try {
       const res = await fetch(`${API}/support/tickets/${ticket._id}/message`, {
         method: "POST",
         headers: authHeaders(),
-        body: JSON.stringify({ text: textToSend })
+        body: JSON.stringify({
+          text: textToSend,
+          orderId: ticket.orderId || resolvedOrderId,
+          topic: ticket.topic,
+          productName
+        })
       });
       const data = await res.json();
       if (res.ok && data.data) {
         setTicket(data.data);
-        if (onTicketUpdated) onTicketUpdated(order._id, data.data);
+        if (onTicketUpdated) onTicketUpdated(resolvedOrderId, data.data);
       }
     } catch (err) {
       console.error(err);
@@ -1454,10 +1484,37 @@ function SupportDesk() {
     }
   }, [selectedTicket]);
 
+  // Real-time WebSocket connection for Agent Support Desk (no polling)
   useEffect(() => {
     fetchTickets();
-    const interval = setInterval(fetchTickets, 3000);
-    return () => clearInterval(interval);
+    let socket;
+    try {
+      socket = io(SOCKET_URL, {
+        transports: ["websocket", "polling"],
+        reconnectionAttempts: 5
+      });
+
+      socket.emit("join_agent");
+
+      socket.on("ticket_updated", (updated) => {
+        if (!updated) return;
+        setTickets(prev => {
+          const exists = prev.some(t => t._id === updated._id);
+          if (exists) {
+            return prev.map(t => t._id === updated._id ? updated : t);
+          } else {
+            return [updated, ...prev];
+          }
+        });
+        setSelectedTicket(prev => (prev && prev._id === updated._id ? updated : prev));
+      });
+    } catch (err) {
+      console.warn("Agent socket connection error:", err);
+    }
+
+    return () => {
+      if (socket) socket.disconnect();
+    };
   }, [fetchTickets]);
 
   useEffect(() => {
@@ -1470,11 +1527,26 @@ function SupportDesk() {
     setSending(true);
     const text = replyText.trim();
     setReplyText("");
+
+    // Optimistically update agent message
+    const optMsg = {
+      sender: "agent",
+      senderName: "Support Agent",
+      text,
+      timestamp: new Date()
+    };
+    setSelectedTicket(prev => prev ? { ...prev, messages: [...(prev.messages || []), optMsg] } : prev);
+
     try {
       const res = await fetch(`${API}/support/tickets/${selectedTicket._id}/message`, {
         method: "POST",
         headers: authHeaders(),
-        body: JSON.stringify({ text })
+        body: JSON.stringify({
+          text,
+          orderId: selectedTicket.orderId,
+          topic: selectedTicket.topic,
+          productName: selectedTicket.productName
+        })
       });
       const data = await res.json();
       if (res.ok && data.data) {
