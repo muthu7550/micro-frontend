@@ -63,17 +63,20 @@ export function AuthProvider({ children }) {
     };
   }, [logout]);
 
-  // Real-time WebSocket listener for instant block logout and approval updates
+  // Real-time synchronization + silent profile sync for seller approval and block updates
   useEffect(() => {
     const uid = user?._id || user?.id;
-    if (!uid) return;
+    const token = localStorage.getItem("token");
+    if (!uid || !token) return;
 
     let socket;
     try {
       socket = io(SOCKET_URL, {
-        transports: ["websocket", "polling"],
-        reconnectionAttempts: 5
+        transports: ["polling"],
+        reconnectionAttempts: 2,
+        autoConnect: false
       });
+      socket.connect();
 
       socket.on("user_blocked", (payload) => {
         if (payload?.userId === uid) {
@@ -121,8 +124,32 @@ export function AuthProvider({ children }) {
       console.warn("Auth socket error:", err);
     }
 
+    // Silent background poll to immediately detect seller approval / status changes across lambdas
+    const statusInterval = setInterval(async () => {
+      try {
+        const curToken = localStorage.getItem("token");
+        if (!curToken) return;
+        const res = await fetch(`${API}/users/profile`, {
+          headers: { Authorization: "Bearer " + curToken }
+        });
+        const d = await res.json();
+        if (res.ok && d.data) {
+          const fresh = d.data;
+          const curr = userRef.current;
+          if (curr && (curr.isVerified !== fresh.isVerified || curr.isBlocked !== fresh.isBlocked || curr.walletBalance !== fresh.walletBalance)) {
+            const updated = { ...curr, ...fresh };
+            localStorage.setItem("user", JSON.stringify(updated));
+            setUser(updated);
+            window.dispatchEvent(new CustomEvent("auth-change"));
+            window.dispatchEvent(new CustomEvent("user-change"));
+          }
+        }
+      } catch (e) {}
+    }, 2500);
+
     return () => {
       if (socket) socket.disconnect();
+      clearInterval(statusInterval);
     };
   }, [user?._id, user?.id, logout]);
 
