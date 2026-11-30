@@ -850,12 +850,16 @@ function formatAddress(addr) {
 
 // ——— My Orders View ———
 function MyOrders() {
-  const user = getUser();
-  const isSeller = user?.role === "seller";
+  const [currentUser, setCurrentUser] = useState(() => getUser());
+  const isSeller = currentUser?.role === "seller";
 
   // For sellers: default to 'customer_orders' (orders placed by users for this seller)
   // For regular customers: 'my_purchases'
-  const [tab, setTab] = useState(isSeller ? "customer_orders" : "my_purchases");
+  const [tab, setTab] = useState(() => {
+    const saved = localStorage.getItem("shopzone_orders_tab");
+    if (saved) return saved;
+    return currentUser?.role === "seller" ? "customer_orders" : "my_purchases";
+  });
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
@@ -866,6 +870,28 @@ function MyOrders() {
   const [activeSupportOrder, setActiveSupportOrder] = useState(null);
   const [activeTrackOrder, setActiveTrackOrder] = useState(null);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    const handleAuthChange = () => {
+      const u = getUser();
+      setCurrentUser(u);
+    };
+    window.addEventListener("auth-change", handleAuthChange);
+    window.addEventListener("user-change", handleAuthChange);
+    window.addEventListener("storage", handleAuthChange);
+    return () => {
+      window.removeEventListener("auth-change", handleAuthChange);
+      window.removeEventListener("user-change", handleAuthChange);
+      window.removeEventListener("storage", handleAuthChange);
+    };
+  }, []);
+
+  const handleSelectTab = (newTab) => {
+    setTab(newTab);
+    try {
+      localStorage.setItem("shopzone_orders_tab", newTab);
+    } catch (e) {}
+  };
 
   const handleTicketUpdated = useCallback((orderId, ticketData) => {
     setTicketsMap(prev => {
@@ -1000,7 +1026,7 @@ function MyOrders() {
               color: tab === "customer_orders" ? "#6366f1" : "#64748b",
               borderBottom: tab === "customer_orders" ? "3px solid #6366f1" : "3px solid transparent"
             }}
-            onClick={() => setTab("customer_orders")}
+            onClick={() => handleSelectTab("customer_orders")}
           >
             📦 Customer Orders Placed for Me ({tab === "customer_orders" ? orderList.length : ""})
           </button>
@@ -1017,7 +1043,7 @@ function MyOrders() {
               color: tab === "my_purchases" ? "#6366f1" : "#64748b",
               borderBottom: tab === "my_purchases" ? "3px solid #6366f1" : "3px solid transparent"
             }}
-            onClick={() => setTab("my_purchases")}
+            onClick={() => handleSelectTab("my_purchases")}
           >
             🛍️ My Personal Purchases ({tab === "my_purchases" ? orderList.length : ""})
           </button>
@@ -1522,7 +1548,8 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
     return () => { active = false; };
   }, [resolvedOrderId]);
 
-  // Real-time WebSocket connection for this order session (smooth, zero polling, zero flickering)
+  // Real-time WebSocket connection for this order session (smooth, zero flickering)
+  // + Silent delta-sync polling fallback for serverless environments (e.g. Vercel)
   useEffect(() => {
     if (!resolvedOrderId) return;
     let socket;
@@ -1552,8 +1579,35 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
       console.warn("Socket initialization notice:", err);
     }
 
+    // Silent background delta poll to bridge serverless cross-instance sync with zero flickering
+    const pollTimer = setInterval(async () => {
+      try {
+        const res = await fetch(`${API}/support/tickets/my`, { headers: authHeaders() });
+        const d = await res.json();
+        if (res.ok && Array.isArray(d.data)) {
+          const currentId = ticketRef.current?._id;
+          const match = d.data.find(t => (currentId && t._id === currentId) || t.orderId === resolvedOrderId);
+          if (match) {
+            setTicket(prev => {
+              if (!prev) return match;
+              const prevLen = prev.messages?.length || 0;
+              const nextLen = match.messages?.length || 0;
+              if (prevLen !== nextLen || prev.status !== match.status || prev.updatedAt !== match.updatedAt) {
+                if (onTicketUpdatedRef.current) onTicketUpdatedRef.current(resolvedOrderId, match);
+                return match;
+              }
+              return prev;
+            });
+          }
+        }
+      } catch (e) {
+        // Silent
+      }
+    }, 2500);
+
     return () => {
       if (socket) socket.disconnect();
+      clearInterval(pollTimer);
     };
   }, [resolvedOrderId]);
 
@@ -1910,7 +1964,8 @@ function SupportDesk() {
     }
   }, [selectedTicket]);
 
-  // Real-time WebSocket connection for Agent Support Desk (no polling)
+  // Real-time WebSocket connection for Agent Support Desk
+  // + Silent background delta sync for serverless environments
   useEffect(() => {
     fetchTickets();
     let socket;
@@ -1938,8 +1993,33 @@ function SupportDesk() {
       console.warn("Agent socket connection error:", err);
     }
 
+    const pollTimer = setInterval(async () => {
+      try {
+        const res = await fetch(`${API}/support/tickets`, { headers: authHeaders() });
+        const data = await res.json();
+        if (res.ok && Array.isArray(data.data)) {
+          setTickets(prev => {
+            const isDiff = prev.length !== data.data.length ||
+              data.data.some((nt, i) => prev[i]?._id !== nt._id || prev[i]?.messages?.length !== nt.messages?.length || prev[i]?.status !== nt.status);
+            return isDiff ? data.data : prev;
+          });
+          setSelectedTicket(prev => {
+            if (!prev) return (data.data.length > 0 ? data.data[0] : null);
+            const updated = data.data.find(t => t._id === prev._id);
+            if (updated && (updated.messages?.length !== prev.messages?.length || updated.status !== prev.status)) {
+              return updated;
+            }
+            return prev;
+          });
+        }
+      } catch (e) {
+        // Silent
+      }
+    }, 3000);
+
     return () => {
       if (socket) socket.disconnect();
+      clearInterval(pollTimer);
     };
   }, [fetchTickets]);
 
