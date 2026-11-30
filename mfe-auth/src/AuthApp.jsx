@@ -211,18 +211,20 @@ export default function AuthApp({ page = "login" }) {
             <div className="role-toggle">
               <label className="role-label">I am a:</label>
               <div className="role-pills">
-                {["customer", "seller"].map(r => (
+                {["customer", "seller", "agent"].map(r => (
                   <button key={r} type="button"
                     className={`role-pill ${role === r ? "active" : ""}`}
                     onClick={() => setRole(r)}>
-                    {r === "customer" ? "🛍️ Customer" : "🏪 Seller"}
+                    {r === "customer" ? "🛍️ Customer" : r === "seller" ? "🏪 Seller" : "🎧 Support Agent"}
                   </button>
                 ))}
               </div>
               <p className="role-hint">
                 {role === "customer"
                   ? "Browse & buy products"
-                  : "Sell products (requires admin verification)"}
+                  : role === "seller"
+                    ? "Sell products (requires admin verification)"
+                    : "Live customer care & complaint resolution agent"}
               </p>
             </div>
 

@@ -32,6 +32,11 @@ export default function Navbar() {
         <div className={`nav-links ${mobileOpen ? "open" : ""}`}>
           <Link to="/products" className={isActive("/products")} onClick={() => setMobileOpen(false)}>Products</Link>
           {user && <Link to="/orders" className={isActive("/orders")} onClick={() => setMobileOpen(false)}>My Orders</Link>}
+          {(user?.role === "agent" || user?.role === "admin") && (
+            <Link to="/orders/support-desk" className={isActive("/orders/support-desk")} onClick={() => setMobileOpen(false)}>
+              🎧 Support Desk
+            </Link>
+          )}
           {user?.role === "seller" && (
             <Link to="/seller" className={isActive("/seller")} onClick={() => setMobileOpen(false)}>
               My Products {!user.isVerified && <span className="pending-badge">Pending</span>}

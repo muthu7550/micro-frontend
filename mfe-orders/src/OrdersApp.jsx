@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Routes, Route, useNavigate } from "react-router-dom";
 import "./orders.css";
 
@@ -677,7 +677,23 @@ function MyOrders() {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
   const [updatingId, setUpdatingId] = useState(null);
+  const [reviewsMap, setReviewsMap] = useState({});
+  const [ticketsMap, setTicketsMap] = useState({});
+  const [activeReviewOrder, setActiveReviewOrder] = useState(null);
+  const [activeSupportOrder, setActiveSupportOrder] = useState(null);
   const navigate = useNavigate();
+
+  const fetchSupportData = useCallback(async () => {
+    try {
+      const tRes = await fetch(`${API}/support/tickets/my`, { headers: authHeaders() });
+      const tData = await tRes.json();
+      if (tRes.ok && Array.isArray(tData.data)) {
+        const tMap = {};
+        tData.data.forEach(t => { if (t.orderId) tMap[t.orderId] = t; });
+        setTicketsMap(tMap);
+      }
+    } catch (e) {}
+  }, []);
 
   const fetchOrders = useCallback(() => {
     setLoading(true);
@@ -707,7 +723,8 @@ function MyOrders() {
 
   useEffect(() => {
     fetchOrders();
-  }, [fetchOrders]);
+    fetchSupportData();
+  }, [fetchOrders, fetchSupportData]);
 
   const handleUpdateStatus = async (orderId, newStatus) => {
     try {
@@ -920,11 +937,714 @@ function MyOrders() {
                     )}
                   </div>
                 )}
+
+                {/* Post-Delivery Customer Actions: Rating & Help Support / Raise Complaint */}
+                {o.status === "DELIVERED" && (!isSeller || tab === "my_purchases") && (
+                  <div className="order-delivered-actions" style={{ marginTop: "14px", paddingTop: "12px", borderTop: "1px dashed #e2e8f0", display: "flex", gap: "10px", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                      {reviewsMap[o._id] ? (
+                        <span style={{ fontSize: "0.85rem", color: "#f59e0b", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                          {"⭐".repeat(reviewsMap[o._id].rating)} ({reviewsMap[o._id].rating}/5)
+                          {reviewsMap[o._id].comment && <span style={{ color: "#64748b", fontWeight: 400, marginLeft: "4px" }}>"{reviewsMap[o._id].comment}"</span>}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ color: "#d97706", borderColor: "#fde68a" }}
+                          onClick={() => setActiveReviewOrder(o)}
+                        >
+                          ⭐ Rate & Review Product
+                        </button>
+                      )}
+                    </div>
+
+                    <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        style={{ background: "#4f46e5", borderColor: "#4f46e5" }}
+                        onClick={() => setActiveSupportOrder(o)}
+                      >
+                        🛡️ Help & Support / Raise Complaint
+                      </button>
+                      {ticketsMap[o._id] && (
+                        <span
+                          style={{
+                            fontSize: "0.78rem",
+                            padding: "4px 10px",
+                            borderRadius: "12px",
+                            cursor: "pointer",
+                            background: ticketsMap[o._id].status === "RESOLVED" ? "#dcfce7" : ticketsMap[o._id].status === "ESCALATED" ? "#fee2e2" : "#ede9fe",
+                            color: ticketsMap[o._id].status === "RESOLVED" ? "#166534" : ticketsMap[o._id].status === "ESCALATED" ? "#dc2626" : "#6d28d9",
+                            fontWeight: 700
+                          }}
+                          onClick={() => setActiveSupportOrder(o)}
+                        >
+                          {ticketsMap[o._id].status === "RESOLVED" ? "✅ Complaint Resolved" : ticketsMap[o._id].status === "ESCALATED" ? "🔥 Agent Connected (Chat)" : "🤖 AI Support Active"}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
       )}
+
+      {/* Review Modal */}
+      {activeReviewOrder && (
+        <ReviewModal
+          order={activeReviewOrder}
+          onClose={() => setActiveReviewOrder(null)}
+          onReviewSubmitted={(orderId, reviewData) => {
+            setReviewsMap(prev => ({ ...prev, [orderId]: reviewData }));
+          }}
+        />
+      )}
+
+      {/* Support & AI / Live Agent Chat Drawer */}
+      {activeSupportOrder && (
+        <SupportDrawerModal
+          order={activeSupportOrder}
+          user={user}
+          onClose={() => setActiveSupportOrder(null)}
+          onTicketUpdated={(orderId, ticketData) => {
+            setTicketsMap(prev => ({ ...prev, [orderId]: ticketData }));
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+// ——— Rating & Review Modal ———
+function ReviewModal({ order, onClose, onReviewSubmitted }) {
+  const [rating, setRating] = useState(5);
+  const [hoverRating, setHoverRating] = useState(0);
+  const [comment, setComment] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  const firstItem = order.items?.[0] || {};
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setSubmitting(true);
+    setError("");
+    try {
+      const res = await fetch(`${API}/reviews`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          orderId: order._id,
+          productId: firstItem.productId || "",
+          productName: firstItem.name || "Delivered Product",
+          rating,
+          comment
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Failed to submit review");
+      onReviewSubmitted(order._id, data.data);
+      onClose();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal-card" onClick={e => e.stopPropagation()}>
+        <div className="modal-header">
+          <h3 className="modal-title">⭐ Rate & Review Order</h3>
+          <button className="modal-close-btn" onClick={onClose}>✕</button>
+        </div>
+        <form onSubmit={handleSubmit} className="modal-body">
+          <p style={{ margin: "0 0 12px 0", color: "#475569", fontSize: "0.92rem" }}>
+            How was your experience with <strong>{firstItem.name || "your delivered items"}</strong>?
+          </p>
+
+          {error && <div className="alert alert-error" style={{ marginBottom: "12px" }}>{error}</div>}
+
+          <label style={{ fontSize: "0.85rem", fontWeight: 700, color: "#334155" }}>Your Rating</label>
+          <div className="star-rating-box">
+            {[1, 2, 3, 4, 5].map(star => (
+              <button
+                key={star}
+                type="button"
+                className={`star-btn ${(hoverRating || rating) >= star ? "star-filled" : "star-empty"}`}
+                onMouseEnter={() => setHoverRating(star)}
+                onMouseLeave={() => setHoverRating(0)}
+                onClick={() => setRating(star)}
+              >
+                ★
+              </button>
+            ))}
+            <span style={{ fontSize: "1rem", fontWeight: 700, color: "#f59e0b", marginLeft: "8px" }}>
+              {rating} / 5 Stars
+            </span>
+          </div>
+
+          <div style={{ marginTop: "14px" }}>
+            <label style={{ fontSize: "0.85rem", fontWeight: 700, color: "#334155" }}>Write a Review</label>
+            <textarea
+              className="form-control"
+              rows={4}
+              placeholder="Tell others what you liked or how the quality was..."
+              value={comment}
+              onChange={e => setComment(e.target.value)}
+              style={{ width: "100%", marginTop: "6px", borderRadius: "8px", padding: "10px", fontSize: "0.9rem" }}
+            />
+          </div>
+
+          <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end", marginTop: "20px" }}>
+            <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={submitting}>
+              {submitting ? "Submitting..." : "Submit Review"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ——— Interactive AI & Live Support Chat Drawer Modal ———
+function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
+  const [ticket, setTicket] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [selectedTopic, setSelectedTopic] = useState("defective");
+  const [description, setDescription] = useState("");
+  const [msgInput, setMsgInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const [escalating, setEscalating] = useState(false);
+  const [error, setError] = useState("");
+  const messagesEndRef = useRef(null);
+
+  const firstItem = order.items?.[0] || {};
+  const productName = firstItem.name || "Delivered Product";
+
+  const fetchTicket = useCallback(async () => {
+    try {
+      const res = await fetch(`${API}/support/tickets/my`, { headers: authHeaders() });
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.data)) {
+        const matching = data.data.find(t => t.orderId === order._id);
+        if (matching) {
+          setTicket(matching);
+          if (onTicketUpdated) onTicketUpdated(order._id, matching);
+        }
+      }
+    } catch (e) {
+      console.warn("fetchTicket error:", e);
+    } finally {
+      setLoading(false);
+    }
+  }, [order._id, onTicketUpdated]);
+
+  useEffect(() => {
+    fetchTicket();
+  }, [fetchTicket]);
+
+  // Real-time polling while drawer is open
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (ticket?._id) {
+        fetch(`${API}/support/tickets/${ticket._id}`, { headers: authHeaders() })
+          .then(r => r.json())
+          .then(d => {
+            if (d?.data) {
+              setTicket(d.data);
+              if (onTicketUpdated) onTicketUpdated(order._id, d.data);
+            }
+          })
+          .catch(() => {});
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [ticket?._id, order._id, onTicketUpdated]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [ticket?.messages]);
+
+  const handleStartTicket = async (e) => {
+    if (e) e.preventDefault();
+    setSending(true);
+    setError("");
+    try {
+      const res = await fetch(`${API}/support/tickets`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          orderId: order._id,
+          productId: firstItem.productId || "",
+          productName,
+          topic: selectedTopic,
+          description: description || `Issue with delivered product: ${selectedTopic}`
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Failed to start support ticket");
+      setTicket(data.data);
+      if (onTicketUpdated) onTicketUpdated(order._id, data.data);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSendMessage = async (e) => {
+    e.preventDefault();
+    if (!msgInput.trim() || !ticket?._id || sending) return;
+    const textToSend = msgInput.trim();
+    setMsgInput("");
+    setSending(true);
+    try {
+      const res = await fetch(`${API}/support/tickets/${ticket._id}/message`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ text: textToSend })
+      });
+      const data = await res.json();
+      if (res.ok && data.data) {
+        setTicket(data.data);
+        if (onTicketUpdated) onTicketUpdated(order._id, data.data);
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleEscalateToAgent = async () => {
+    if (!ticket?._id || escalating) return;
+    setEscalating(true);
+    try {
+      const res = await fetch(`${API}/support/tickets/${ticket._id}/escalate`, {
+        method: "PUT",
+        headers: authHeaders()
+      });
+      const data = await res.json();
+      if (res.ok && data.data) {
+        setTicket(data.data);
+        if (onTicketUpdated) onTicketUpdated(order._id, data.data);
+      }
+    } catch (err) {
+      alert("Error transferring to live agent: " + err.message);
+    } finally {
+      setEscalating(false);
+    }
+  };
+
+  const topicOptions = [
+    { id: "defective", label: "⚡ Defective / Broken" },
+    { id: "wrong_item", label: "📦 Wrong Item Sent" },
+    { id: "missing_parts", label: "🔍 Missing Parts" },
+    { id: "transit_damage", label: "🚚 Damaged in Transit" },
+    { id: "return_exchange", label: "🔄 Return or Exchange" },
+    { id: "other", label: "❓ Other Inquiry" }
+  ];
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="support-drawer-card" onClick={e => e.stopPropagation()}>
+        {/* Header */}
+        <div className="support-header">
+          <div>
+            <h3 style={{ margin: 0, fontSize: "1.1rem" }}>🛡️ Customer Care & AI Support</h3>
+            <small style={{ color: "#94a3b8" }}>Order #{order._id?.slice(-8) || "REF"} • {productName}</small>
+          </div>
+          <button className="modal-close-btn" style={{ color: "#fff" }} onClick={onClose}>✕</button>
+        </div>
+
+        {/* Status bar */}
+        {ticket && (
+          <div className="support-status-bar">
+            <div>
+              {ticket.status === "RESOLVED" ? (
+                <span style={{ color: "#059669", fontWeight: 700 }}>✅ Complaint Resolved by Agent</span>
+              ) : ticket.status === "ESCALATED" ? (
+                <span style={{ color: "#059669", fontWeight: 700 }}>🟢 Live Support Agent Connected</span>
+              ) : (
+                <span style={{ color: "#4f46e5", fontWeight: 700 }}>🤖 AI Support Active (Instant Reply)</span>
+              )}
+            </div>
+
+            {ticket.status === "AI_HANDLING" && (
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                style={{ borderColor: "#6366f1", color: "#4f46e5", fontWeight: 700 }}
+                disabled={escalating}
+                onClick={handleEscalateToAgent}
+              >
+                {escalating ? "Connecting..." : "👤 Talk to Live Support Agent"}
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* If no ticket yet: Show Suggested Topics & Launch session */}
+        {!ticket ? (
+          <div style={{ padding: "24px", overflowY: "auto", flex: 1 }}>
+            <h4 style={{ margin: "0 0 8px", color: "#0f172a" }}>Select What You Need Help With:</h4>
+            <p style={{ color: "#64748b", fontSize: "0.88rem", margin: "0 0 16px" }}>
+              Our ShopZone AI will assist you instantly with troubleshooting and policies, and can connect you with a live human support agent anytime.
+            </p>
+
+            <div className="topic-pills-row">
+              {topicOptions.map(t => (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={`topic-pill-btn ${selectedTopic === t.id ? "active" : ""}`}
+                  onClick={() => setSelectedTopic(t.id)}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ marginTop: "20px" }}>
+              <label style={{ fontSize: "0.85rem", fontWeight: 700, color: "#334155" }}>
+                Add Details or Description (Optional)
+              </label>
+              <textarea
+                className="form-control"
+                rows={3}
+                placeholder="Describe what happened with the product or package..."
+                value={description}
+                onChange={e => setDescription(e.target.value)}
+                style={{ width: "100%", marginTop: "6px", borderRadius: "8px", padding: "10px", fontSize: "0.9rem" }}
+              />
+            </div>
+
+            {error && <div className="alert alert-error" style={{ marginTop: "14px" }}>{error}</div>}
+
+            <div style={{ marginTop: "24px", display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+              <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={sending}
+                onClick={handleStartTicket}
+              >
+                {sending ? "Starting AI Chat..." : "🚀 Start Support Session"}
+              </button>
+            </div>
+          </div>
+        ) : (
+          /* Live Chat conversation */
+          <>
+            {ticket.resolution?.action && (
+              <div style={{ background: "#ecfdf5", borderBottom: "1px solid #a7f3d0", padding: "10px 20px", color: "#065f46", fontSize: "0.85rem", fontWeight: 600 }}>
+                {ticket.resolution.note || `Action Taken: ${ticket.resolution.action}`}
+              </div>
+            )}
+
+            <div className="chat-messages-container">
+              {ticket.messages?.map((m, idx) => {
+                const isCustomer = m.sender === "customer";
+                const isAgent = m.sender === "agent";
+                const bubbleClass = isCustomer ? "chat-bubble-customer" : isAgent ? "chat-bubble-agent" : "chat-bubble-ai";
+
+                return (
+                  <div key={idx} className={`chat-bubble ${bubbleClass}`}>
+                    <div className="chat-sender-label">
+                      {isCustomer ? "👤 You" : isAgent ? `🎧 Agent ${m.senderName || ""}` : "🤖 ShopZone AI Assistant"}
+                    </div>
+                    <div style={{ whiteSpace: "pre-line" }}>{m.text}</div>
+                    <div className="chat-time">
+                      {new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    </div>
+                  </div>
+                );
+              })}
+              <div ref={messagesEndRef} />
+            </div>
+
+            {ticket.status !== "RESOLVED" && ticket.status !== "CLOSED" ? (
+              <form onSubmit={handleSendMessage} className="chat-input-row">
+                <input
+                  type="text"
+                  className="chat-input-field"
+                  placeholder={ticket.status === "ESCALATED" ? "Type your message to Live Support Agent..." : "Ask AI or type 'talk to agent'..."}
+                  value={msgInput}
+                  onChange={e => setMsgInput(e.target.value)}
+                  disabled={sending}
+                />
+                <button type="submit" className="btn btn-primary" style={{ borderRadius: "24px", padding: "10px 20px" }} disabled={sending || !msgInput.trim()}>
+                  {sending ? "..." : "Send"}
+                </button>
+              </form>
+            ) : (
+              <div style={{ padding: "14px 20px", textAlign: "center", background: "#f8fafc", color: "#64748b", fontSize: "0.88rem" }}>
+                ✨ This complaint has been resolved. If you need more help, you can open a new ticket anytime.
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ——— Support Desk (Agent Workspace) ———
+function SupportDesk() {
+  const [tickets, setTickets] = useState([]);
+  const [selectedTicket, setSelectedTicket] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState("ALL");
+  const [replyText, setReplyText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [actionProcessing, setActionProcessing] = useState(false);
+  const messagesEndRef = useRef(null);
+
+  const fetchTickets = useCallback(async () => {
+    try {
+      const res = await fetch(`${API}/support/tickets`, { headers: authHeaders() });
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.data)) {
+        setTickets(data.data);
+        if (selectedTicket) {
+          const updated = data.data.find(t => t._id === selectedTicket._id);
+          if (updated) setSelectedTicket(updated);
+        } else if (data.data.length > 0 && !selectedTicket) {
+          setSelectedTicket(data.data[0]);
+        }
+      }
+    } catch (e) {
+      console.warn("fetchTickets error:", e);
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedTicket]);
+
+  useEffect(() => {
+    fetchTickets();
+    const interval = setInterval(fetchTickets, 3000);
+    return () => clearInterval(interval);
+  }, [fetchTickets]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [selectedTicket?.messages]);
+
+  const handleSendReply = async (e) => {
+    e.preventDefault();
+    if (!replyText.trim() || !selectedTicket?._id || sending) return;
+    setSending(true);
+    const text = replyText.trim();
+    setReplyText("");
+    try {
+      const res = await fetch(`${API}/support/tickets/${selectedTicket._id}/message`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ text })
+      });
+      const data = await res.json();
+      if (res.ok && data.data) {
+        setSelectedTicket(data.data);
+        setTickets(prev => prev.map(t => t._id === data.data._id ? data.data : t));
+      }
+    } catch (e) {
+      alert("Error sending reply: " + e.message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleTakeAction = async (action) => {
+    if (!selectedTicket?._id || actionProcessing) return;
+    setActionProcessing(true);
+    try {
+      const res = await fetch(`${API}/support/tickets/${selectedTicket._id}/action`, {
+        method: "PUT",
+        headers: authHeaders(),
+        body: JSON.stringify({ action })
+      });
+      const data = await res.json();
+      if (res.ok && data.data) {
+        setSelectedTicket(data.data);
+        setTickets(prev => prev.map(t => t._id === data.data._id ? data.data : t));
+      }
+    } catch (e) {
+      alert("Action failed: " + e.message);
+    } finally {
+      setActionProcessing(false);
+    }
+  };
+
+  const filteredTickets = tickets.filter(t => {
+    if (filter === "ESCALATED") return t.status === "ESCALATED";
+    if (filter === "AI_HANDLING") return t.status === "AI_HANDLING";
+    if (filter === "RESOLVED") return t.status === "RESOLVED";
+    return true;
+  });
+
+  return (
+    <div className="support-desk-wrap">
+      <div style={{ marginBottom: "20px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+        <div>
+          <h1 className="page-title" style={{ margin: 0 }}>🎧 Customer Care Support Desk</h1>
+          <p className="page-subtitle" style={{ margin: "4px 0 0" }}>Live customer complaints, AI escalations, and resolution center</p>
+        </div>
+        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+          {["ALL", "ESCALATED", "AI_HANDLING", "RESOLVED"].map(f => (
+            <button
+              key={f}
+              type="button"
+              className={`btn btn-sm ${filter === f ? "btn-primary" : "btn-ghost"}`}
+              onClick={() => setFilter(f)}
+            >
+              {f === "ALL" ? `All (${tickets.length})` : f === "ESCALATED" ? `Waiting for Agent (${tickets.filter(t=>t.status==="ESCALATED").length})` : f === "AI_HANDLING" ? "AI Handling" : "Resolved"}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="support-desk-grid">
+        {/* Left: Ticket list */}
+        <div className="support-desk-list-panel">
+          <div style={{ padding: "14px 18px", borderBottom: "1px solid #e2e8f0", background: "#f8fafc", fontWeight: 700, fontSize: "0.9rem" }}>
+            Customer Complaints Queue ({filteredTickets.length})
+          </div>
+          <div style={{ overflowY: "auto", flex: 1 }}>
+            {filteredTickets.length === 0 ? (
+              <div style={{ padding: "30px", textAlign: "center", color: "#94a3b8" }}>No complaints in this queue</div>
+            ) : (
+              filteredTickets.map(t => (
+                <div
+                  key={t._id}
+                  className={`support-ticket-item ${selectedTicket?._id === t._id ? "active" : ""}`}
+                  onClick={() => setSelectedTicket(t)}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <strong style={{ fontSize: "0.9rem", color: "#0f172a" }}>{t.userName || "Customer"}</strong>
+                    <span style={{ fontSize: "0.72rem", padding: "2px 8px", borderRadius: "10px", fontWeight: 700, background: t.status === "ESCALATED" ? "#fee2e2" : t.status === "RESOLVED" ? "#dcfce7" : "#ede9fe", color: t.status === "ESCALATED" ? "#dc2626" : t.status === "RESOLVED" ? "#166534" : "#6d28d9" }}>
+                      {t.status === "ESCALATED" ? "🔥 Needs Agent" : t.status === "RESOLVED" ? "✅ Resolved" : "🤖 AI Handling"}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: "0.82rem", color: "#475569", marginTop: "4px" }}>
+                    📦 {t.productName} • Issue: <strong>{t.topic}</strong>
+                  </div>
+                  <div style={{ fontSize: "0.75rem", color: "#94a3b8", marginTop: "4px" }}>
+                    Order #{t.orderId?.slice(-8)} • {new Date(t.createdAt).toLocaleDateString()}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* Right: Live Chat Pane */}
+        {selectedTicket ? (
+          <div className="support-desk-chat-panel">
+            {/* Header */}
+            <div style={{ padding: "16px 20px", background: "#0f172a", color: "#fff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div>
+                <strong style={{ fontSize: "1rem" }}>{selectedTicket.userName} ({selectedTicket.userEmail || "Customer"})</strong>
+                <div style={{ fontSize: "0.8rem", color: "#94a3b8" }}>
+                  Order #{selectedTicket.orderId} • Product: {selectedTicket.productName}
+                </div>
+              </div>
+              <div>
+                <span style={{ padding: "4px 10px", borderRadius: "12px", background: "#059669", color: "#fff", fontSize: "0.8rem", fontWeight: 700 }}>
+                  {selectedTicket.status}
+                </span>
+              </div>
+            </div>
+
+            {/* Agent Action Bar */}
+            <div className="agent-action-toolbar">
+              <span style={{ fontSize: "0.82rem", fontWeight: 700, color: "#475569" }}>Agent Actions:</span>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                style={{ color: "#059669", borderColor: "#a7f3d0" }}
+                disabled={actionProcessing}
+                onClick={() => handleTakeAction("REFUND_APPROVED")}
+              >
+                💳 Approve Full Refund
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                style={{ color: "#2563eb", borderColor: "#bfdbfe" }}
+                disabled={actionProcessing}
+                onClick={() => handleTakeAction("REPLACEMENT_DISPATCHED")}
+              >
+                📦 Dispatch Replacement
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                style={{ color: "#d97706", borderColor: "#fde68a" }}
+                disabled={actionProcessing}
+                onClick={() => handleTakeAction("GOODWILL_CREDIT")}
+              >
+                🏷️ ₹200 Credit Voucher
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={actionProcessing}
+                onClick={() => handleTakeAction("RESOLVED")}
+              >
+                ✅ Mark Resolved
+              </button>
+            </div>
+
+            {/* Chat Messages */}
+            <div className="chat-messages-container">
+              {selectedTicket.messages?.map((m, idx) => {
+                const isCustomer = m.sender === "customer";
+                const isAgent = m.sender === "agent";
+                const bubbleClass = isCustomer ? "chat-bubble-customer" : isAgent ? "chat-bubble-agent" : "chat-bubble-ai";
+
+                return (
+                  <div key={idx} className={`chat-bubble ${bubbleClass}`} style={{ alignSelf: isAgent ? "flex-end" : "flex-start", background: isAgent ? "#059669" : isCustomer ? "#6366f1" : "#1e293b" }}>
+                    <div className="chat-sender-label">
+                      {isAgent ? "🎧 You (Agent)" : isCustomer ? `👤 ${m.senderName || "Customer"}` : "🤖 AI Assistant"}
+                    </div>
+                    <div style={{ whiteSpace: "pre-line" }}>{m.text}</div>
+                    <div className="chat-time">
+                      {new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    </div>
+                  </div>
+                );
+              })}
+              <div ref={messagesEndRef} />
+            </div>
+
+            {/* Agent Reply Input */}
+            <form onSubmit={handleSendReply} className="chat-input-row">
+              <input
+                type="text"
+                className="chat-input-field"
+                placeholder="Type your reply to customer in real-time..."
+                value={replyText}
+                onChange={e => setReplyText(e.target.value)}
+                disabled={sending}
+              />
+              <button type="submit" className="btn btn-primary" style={{ background: "#059669", borderColor: "#059669", borderRadius: "24px", padding: "10px 20px" }} disabled={sending || !replyText.trim()}>
+                {sending ? "..." : "Send to Customer"}
+              </button>
+            </form>
+          </div>
+        ) : (
+          <div style={{ background: "#fff", borderRadius: "14px", display: "flex", alignItems: "center", justifyContent: "center", color: "#94a3b8" }}>
+            Select a ticket from the left queue to open live chat
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -935,6 +1655,7 @@ export default function OrdersApp() {
       <Route path="/cart" element={<CartView />} />
       <Route path="/checkout" element={<CartView />} />
       <Route path="/my" element={<MyOrders />} />
+      <Route path="/support-desk" element={<SupportDesk />} />
       <Route path="/" element={<MyOrders />} />
     </Routes>
   );

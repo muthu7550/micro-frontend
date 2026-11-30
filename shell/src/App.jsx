@@ -35,7 +35,7 @@ function AppRoutes() {
             <Route path="/forgot-password" element={<ErrorBoundary><AuthApp page="forgot" /></ErrorBoundary>} />
             <Route path="/products/*" element={<ErrorBoundary><ProductsApp /></ErrorBoundary>} />
             <Route path="/orders/*"  element={
-              <ProtectedRoute roles={["customer","seller","admin"]}>
+              <ProtectedRoute roles={["customer","seller","admin","agent"]}>
                 <ErrorBoundary><OrdersApp /></ErrorBoundary>
               </ProtectedRoute>
             } />
