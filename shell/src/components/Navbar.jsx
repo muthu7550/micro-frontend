@@ -10,6 +10,27 @@ export default function Navbar() {
   const location = useLocation();
   const [dropOpen, setDropOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [walletBal, setWalletBal] = useState(0);
+
+  const fetchWallet = () => {
+    const token = localStorage.getItem("token");
+    if (!token) return;
+    fetch("https://microservices-mu.vercel.app/api/users/wallet/balance", {
+      headers: { Authorization: "Bearer " + token }
+    })
+      .then(r => r.json())
+      .then(d => {
+        if (d?.data?.walletBalance !== undefined) setWalletBal(Number(d.data.walletBalance));
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    if (user) fetchWallet();
+    const sync = () => fetchWallet();
+    window.addEventListener("wallet-change", sync);
+    return () => window.removeEventListener("wallet-change", sync);
+  }, [user]);
 
   const handleLogout = () => { logout(); navigate("/login"); setDropOpen(false); };
   const isActive = (path) => location.pathname.startsWith(path) ? "nav-link active" : "nav-link";
@@ -46,6 +67,11 @@ export default function Navbar() {
         </div>
 
         <div className="nav-actions">
+          {user && user.role !== "seller" && (
+            <span style={{ background: "#ecfdf5", color: "#059669", border: "1px solid #a7f3d0", padding: "4px 10px", borderRadius: "12px", fontSize: "0.78rem", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: "4px" }} title="ShopZone Wallet Balance">
+              💳 ₹{walletBal.toFixed(2)}
+            </span>
+          )}
           <Link to="/orders/cart" className="cart-btn">
             🛒
             {count > 0 && <span className="cart-badge">{count}</span>}
@@ -67,6 +93,11 @@ export default function Navbar() {
                     <span className={`role-badge role-${user.role}`}>{user.role}</span>
                     {user.role === "seller" && !user.isVerified && (
                       <span className="role-badge role-pending">⏳ Pending Verification</span>
+                    )}
+                    {user.role !== "seller" && (
+                      <span style={{ fontSize: "0.78rem", color: "#059669", fontWeight: 700, marginTop: "4px", display: "block" }}>
+                        💳 Wallet: ₹{walletBal.toFixed(2)}
+                      </span>
                     )}
                   </div>
                   <hr />

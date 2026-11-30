@@ -45,8 +45,91 @@ function CartView() {
   const [step, setStep] = useState("cart");
   const [address, setAddress] = useState({ street: "", city: "", state: "", postalCode: "", country: "" });
   
-  // Payment methods: stripe | stripe_gpay | stripe_upi | cod
+  // Payment methods: stripe | stripe_gpay | stripe_upi | cod | wallet
   const [payMethod, setPayMethod] = useState("stripe");
+  
+  // Wallet & Voucher states
+  const [walletBalance, setWalletBalance] = useState(0);
+  const [useWallet, setUseWallet] = useState(false);
+  const [userVouchers, setUserVouchers] = useState([]);
+  const [voucherInput, setVoucherInput] = useState("");
+  const [appliedVoucher, setAppliedVoucher] = useState(null);
+  const [voucherLoading, setVoucherLoading] = useState(false);
+  const [voucherMsg, setVoucherMsg] = useState("");
+
+  const fetchWallet = useCallback(async () => {
+    try {
+      const res = await fetch(`${API}/users/wallet/balance`, { headers: authHeaders() });
+      const data = await res.json();
+      if (res.ok && data.data) {
+        setWalletBalance(Number(data.data.walletBalance || 0));
+        setUserVouchers(Array.isArray(data.data.vouchers) ? data.data.vouchers : []);
+      }
+    } catch {
+      try {
+        const cached = JSON.parse(localStorage.getItem("user_wallet") || "{}");
+        if (cached.balance) setWalletBalance(Number(cached.balance));
+      } catch {}
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchWallet();
+    const handleWalletSync = () => fetchWallet();
+    window.addEventListener("wallet-change", handleWalletSync);
+    return () => window.removeEventListener("wallet-change", handleWalletSync);
+  }, [fetchWallet]);
+
+  const handleApplyVoucher = async (codeToApply) => {
+    const code = (codeToApply || voucherInput || "").trim().toUpperCase();
+    if (!code) return;
+    setVoucherLoading(true);
+    setVoucherMsg("");
+    try {
+      const res = await fetch(`${API}/users/voucher/apply`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ code, cartTotal: total + tax })
+      });
+      const data = await res.json();
+      if (res.ok && data.data) {
+        setAppliedVoucher(data.data);
+        setVoucherMsg(`✓ Applied: ${data.data.title || code} (-₹${data.data.discount})`);
+        setVoucherInput("");
+      } else {
+        // Fallback for built-ins
+        if (code === "SUPPORT200") {
+          setAppliedVoucher({ code: "SUPPORT200", discount: 200, title: "Goodwill Credit (₹200 Off)" });
+          setVoucherMsg("✓ Applied: Customer Goodwill Credit (-₹200)");
+        } else if (code === "WELCOME100") {
+          setAppliedVoucher({ code: "WELCOME100", discount: 100, title: "Welcome Bonus (₹100 Off)" });
+          setVoucherMsg("✓ Applied: Welcome Bonus (-₹100)");
+        } else {
+          setVoucherMsg(data.message || "Invalid voucher code");
+        }
+      }
+    } catch (e) {
+      if (code === "SUPPORT200") {
+        setAppliedVoucher({ code: "SUPPORT200", discount: 200, title: "Goodwill Credit (₹200 Off)" });
+        setVoucherMsg("✓ Applied: Customer Goodwill Credit (-₹200)");
+      } else {
+        setVoucherMsg("Could not apply voucher: " + e.message);
+      }
+    } finally {
+      setVoucherLoading(false);
+    }
+  };
+
+  const voucherDiscount = appliedVoucher ? Math.min(appliedVoucher.discount, total + tax) : 0;
+  const subtotalAfterVoucher = Math.max(0, (total + tax) - voucherDiscount);
+  const walletDeduction = useWallet ? Math.min(walletBalance, subtotalAfterVoucher) : 0;
+  const finalPayable = Math.max(0, subtotalAfterVoucher - walletDeduction);
+
+  const availableVouchersList = [
+    { code: "SUPPORT200", discount: 200, title: "Goodwill ₹200 Credit" },
+    { code: "WELCOME100", discount: 100, title: "Welcome ₹100 Off" },
+    ...userVouchers.filter(v => v.code !== "SUPPORT200" && v.code !== "WELCOME100")
+  ];
   
   // Stripe Card state
   const [stripeCard, setStripeCard] = useState({
@@ -129,8 +212,12 @@ function CartView() {
           sellerId: i.sellerId || ""
         })),
         shippingAddress: address,
-        totalAmount: Number((total + tax).toFixed(2)),
-        paymentMethod: method
+        totalAmount: Number(finalPayable.toFixed(2)),
+        originalTotal: Number((total + tax).toFixed(2)),
+        voucherDiscount,
+        voucherCode: appliedVoucher?.code || "",
+        walletDeduction,
+        paymentMethod: finalPayable === 0 ? "wallet" : method
       };
 
       const orderRes = await fetch(`${API}/orders`, {
@@ -142,9 +229,25 @@ function CartView() {
       if (!orderRes.ok) throw new Error(orderData.message || "Failed to create order");
       const oid = orderData.order?._id || orderData.data?._id || orderData._id;
 
+      // Deduct wallet if used
+      if (walletDeduction > 0) {
+        try {
+          await fetch(`${API}/users/wallet/debit`, {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({ amount: walletDeduction, orderId: oid })
+          });
+          window.dispatchEvent(new CustomEvent("wallet-change"));
+        } catch (we) {
+          console.warn("Wallet debit sync warning:", we);
+        }
+      }
+
       // 2. Resolve payment details based on method
       let cardLast4 = "4242";
-      if (method === "stripe") {
+      if (finalPayable === 0) {
+        cardLast4 = "WALLET";
+      } else if (method === "stripe") {
         cardLast4 = stripeCard.number.replace(/\s/g, '').slice(-4) || '4242';
       } else if (method === "stripe_gpay") {
         cardLast4 = extraData.cardLast4 || "GPAY";
@@ -159,8 +262,8 @@ function CartView() {
         headers: authHeaders(),
         body: JSON.stringify({
           orderId: oid,
-          amount: Number((total + tax).toFixed(2)),
-          paymentMethod: method,
+          amount: Number(finalPayable.toFixed(2)),
+          paymentMethod: finalPayable === 0 ? "wallet" : method,
           cardLast4: cardLast4,
           token: extraData.googleToken || null
         }),
@@ -168,7 +271,7 @@ function CartView() {
       const payData = await payRes.json();
       if (!payRes.ok) throw new Error(payData.message || "Payment authorization failed");
 
-      const txn = payData.data?.transactionId || (method === "cod" ? `COD-${oid}` : `pi_stripe_${Date.now()}`);
+      const txn = payData.data?.transactionId || (finalPayable === 0 ? `WALLET-${oid}` : method === "cod" ? `COD-${oid}` : `pi_stripe_${Date.now()}`);
       setTransactionId(txn);
       clear();
       setOrderId(oid);
@@ -586,9 +689,87 @@ function CartView() {
             ))}
           </div>
           <hr />
+
+          {/* Voucher / Promo Code Box */}
+          <div className="voucher-box">
+            <label style={{ fontSize: "0.82rem", fontWeight: 700, color: "#334155" }}>🏷️ Apply Voucher or Promo Code</label>
+            {appliedVoucher ? (
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "6px", background: "#ecfdf5", padding: "6px 10px", borderRadius: "6px" }}>
+                <span style={{ color: "#065f46", fontWeight: 700, fontSize: "0.85rem" }}>✓ {appliedVoucher.code} (-₹{voucherDiscount.toFixed(2)})</span>
+                <button type="button" className="btn btn-ghost btn-sm" style={{ padding: "2px 6px", fontSize: "0.75rem", color: "#dc2626" }} onClick={() => setAppliedVoucher(null)}>Remove</button>
+              </div>
+            ) : (
+              <>
+                <div className="voucher-input-row">
+                  <input
+                    type="text"
+                    className="voucher-input-field"
+                    placeholder="Enter code (e.g. SUPPORT200)"
+                    value={voucherInput}
+                    onChange={e => setVoucherInput(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    style={{ borderRadius: "6px" }}
+                    disabled={voucherLoading || !voucherInput.trim()}
+                    onClick={() => handleApplyVoucher(voucherInput)}
+                  >
+                    Apply
+                  </button>
+                </div>
+                <div className="voucher-chips-list">
+                  <span style={{ fontSize: "0.74rem", color: "#64748b" }}>Suggested:</span>
+                  {availableVouchersList.map(v => (
+                    <button
+                      key={v.code}
+                      type="button"
+                      className="voucher-chip"
+                      onClick={() => handleApplyVoucher(v.code)}
+                      title={v.title}
+                    >
+                      🏷️ {v.code} ({v.discount ? `₹${v.discount} Off` : 'Special'})
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+            {voucherMsg && <small style={{ color: voucherMsg.startsWith("✓") ? "#059669" : "#dc2626", display: "block", marginTop: "4px" }}>{voucherMsg}</small>}
+          </div>
+
+          {/* ShopZone Wallet Balance Integration */}
+          {walletBalance > 0 && (
+            <div className="wallet-box">
+              <label className="wallet-checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={useWallet}
+                  onChange={e => setUseWallet(e.target.checked)}
+                />
+                <span>💳 Pay with ShopZone Wallet (₹{walletBalance.toFixed(2)} available)</span>
+              </label>
+              {useWallet && <span style={{ color: "#059669", fontWeight: 700 }}>-₹{walletDeduction.toFixed(2)}</span>}
+            </div>
+          )}
+
           <div className="summary-row"><span>Subtotal</span><span>{"₹"}{total.toFixed(2)}</span></div>
           <div className="summary-row"><span>Estimated GST (8%)</span><span>{"₹"}{tax.toFixed(2)}</span></div>
-          <div className="summary-row total"><strong>Grand Total</strong><strong>{"₹"}{(total + tax).toFixed(2)}</strong></div>
+          {voucherDiscount > 0 && (
+            <div className="summary-row" style={{ color: "#059669" }}>
+              <span>Voucher Discount ({appliedVoucher?.code})</span>
+              <span>-₹{voucherDiscount.toFixed(2)}</span>
+            </div>
+          )}
+          {walletDeduction > 0 && (
+            <div className="summary-row" style={{ color: "#059669" }}>
+              <span>Wallet Balance Applied</span>
+              <span>-₹{walletDeduction.toFixed(2)}</span>
+            </div>
+          )}
+          <div className="summary-row total">
+            <strong>Grand Total</strong>
+            <strong>{"₹"}{finalPayable.toFixed(2)}</strong>
+          </div>
 
           <div className="summary-btns">
             {step === "cart" && (
@@ -623,7 +804,7 @@ function CartView() {
                   disabled={checking}
                   onClick={placeOrder}
                 >
-                  {checking ? "Processing Order..." : payMethod === "cod" ? "✓ Place COD Order" : `✓ Pay ₹${(total + tax).toFixed(2)}`}
+                  {checking ? "Processing Order..." : finalPayable === 0 ? "✓ Place Order (Covered by Wallet/Voucher)" : payMethod === "cod" ? "✓ Place COD Order" : `✓ Pay ₹${finalPayable.toFixed(2)}`}
                 </button>
               </>
             )}
@@ -684,6 +865,15 @@ function MyOrders() {
   const [activeReviewOrder, setActiveReviewOrder] = useState(null);
   const [activeSupportOrder, setActiveSupportOrder] = useState(null);
   const navigate = useNavigate();
+
+  const handleTicketUpdated = useCallback((orderId, ticketData) => {
+    setTicketsMap(prev => {
+      if (prev[orderId]?.updatedAt === ticketData?.updatedAt && prev[orderId]?.messages?.length === ticketData?.messages?.length) {
+        return prev;
+      }
+      return { ...prev, [orderId]: ticketData };
+    });
+  }, []);
 
   const fetchSupportData = useCallback(async () => {
     try {
@@ -955,20 +1145,23 @@ function MyOrders() {
                 {(!isSeller || tab === "my_purchases") && (
                   <div className="order-delivered-actions" style={{ marginTop: "14px", paddingTop: "12px", borderTop: "1px dashed #e2e8f0", display: "flex", gap: "10px", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
                     <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
-                      {reviewsMap[o._id] ? (
-                        <span style={{ fontSize: "0.85rem", color: "#f59e0b", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                          {"⭐".repeat(reviewsMap[o._id].rating)} ({reviewsMap[o._id].rating}/5)
-                          {reviewsMap[o._id].comment && <span style={{ color: "#64748b", fontWeight: 400, marginLeft: "4px" }}>"{reviewsMap[o._id].comment}"</span>}
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          style={{ color: "#d97706", borderColor: "#fde68a" }}
-                          onClick={() => setActiveReviewOrder(o)}
-                        >
-                          ⭐ Rate & Review Product
-                        </button>
+                      {/* Rating & Review: Only visible to real customers, NEVER shown for sellers */}
+                      {!isSeller && user?.role !== "seller" && (
+                        reviewsMap[o._id] ? (
+                          <span style={{ fontSize: "0.85rem", color: "#f59e0b", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                            {"⭐".repeat(reviewsMap[o._id].rating)} ({reviewsMap[o._id].rating}/5)
+                            {reviewsMap[o._id].comment && <span style={{ color: "#64748b", fontWeight: 400, marginLeft: "4px" }}>"{reviewsMap[o._id].comment}"</span>}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            style={{ color: "#d97706", borderColor: "#fde68a" }}
+                            onClick={() => setActiveReviewOrder(o)}
+                          >
+                            ⭐ Rate & Review Product
+                          </button>
+                        )
                       )}
 
                       {/* Quick mark delivered option for testing post-delivery flow */}
@@ -1037,9 +1230,7 @@ function MyOrders() {
           order={activeSupportOrder}
           user={user}
           onClose={() => setActiveSupportOrder(null)}
-          onTicketUpdated={(orderId, ticketData) => {
-            setTicketsMap(prev => ({ ...prev, [orderId]: ticketData }));
-          }}
+          onTicketUpdated={handleTicketUpdated}
         />
       )}
     </div>
@@ -1157,31 +1348,43 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
   const productName = firstItem?.name || "Delivered Product";
   const resolvedOrderId = order?._id || `ORD-${Date.now().toString().slice(-6)}`;
 
-  const fetchTicket = useCallback(async () => {
-    try {
-      const res = await fetch(`${API}/support/tickets/my`, { headers: authHeaders() });
-      const data = await res.json();
-      if (res.ok && Array.isArray(data.data)) {
-        const matching = data.data.find(t => t.orderId === resolvedOrderId);
-        if (matching) {
-          setTicket(matching);
-          if (onTicketUpdated) onTicketUpdated(resolvedOrderId, matching);
+  const onTicketUpdatedRef = useRef(onTicketUpdated);
+  useEffect(() => {
+    onTicketUpdatedRef.current = onTicketUpdated;
+  });
+
+  const ticketRef = useRef(ticket);
+  useEffect(() => {
+    ticketRef.current = ticket;
+  }, [ticket]);
+
+  // Fetch ticket once on initial open
+  useEffect(() => {
+    let active = true;
+    async function loadTicketOnce() {
+      try {
+        const res = await fetch(`${API}/support/tickets/my`, { headers: authHeaders() });
+        const data = await res.json();
+        if (active && res.ok && Array.isArray(data.data)) {
+          const matching = data.data.find(t => t.orderId === resolvedOrderId);
+          if (matching) {
+            setTicket(matching);
+            if (onTicketUpdatedRef.current) onTicketUpdatedRef.current(resolvedOrderId, matching);
+          }
         }
+      } catch (e) {
+        console.warn("fetchTicket error:", e);
+      } finally {
+        if (active) setLoading(false);
       }
-    } catch (e) {
-      console.warn("fetchTicket error:", e);
-    } finally {
-      setLoading(false);
     }
-  }, [resolvedOrderId, onTicketUpdated]);
+    loadTicketOnce();
+    return () => { active = false; };
+  }, [resolvedOrderId]);
 
+  // Real-time WebSocket connection for this order session (smooth, zero polling, zero flickering)
   useEffect(() => {
-    fetchTicket();
-  }, [fetchTicket]);
-
-  // Real-time WebSocket synchronization (no polling)
-  useEffect(() => {
-    if (!ticket?._id && !resolvedOrderId) return;
+    if (!resolvedOrderId) return;
     let socket;
     try {
       socket = io(SOCKET_URL, {
@@ -1189,16 +1392,20 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
         reconnectionAttempts: 5
       });
 
-      const activeId = ticket?._id || resolvedOrderId;
-      socket.emit("join_ticket", activeId);
-      if (resolvedOrderId && resolvedOrderId !== activeId) {
-        socket.emit("join_ticket", resolvedOrderId);
-      }
+      socket.emit("join_ticket", resolvedOrderId);
 
       socket.on("ticket_updated", (updated) => {
-        if (updated && (updated._id === ticket?._id || updated.orderId === resolvedOrderId)) {
+        if (updated && (updated.orderId === resolvedOrderId || updated._id === resolvedOrderId || (ticketRef.current && updated._id === ticketRef.current._id))) {
           setTicket(updated);
-          if (onTicketUpdated) onTicketUpdated(resolvedOrderId, updated);
+          if (onTicketUpdatedRef.current) onTicketUpdatedRef.current(resolvedOrderId, updated);
+        }
+      });
+
+      socket.on("ticket_message", (payload) => {
+        if (payload?.ticketId && (payload.ticketId === resolvedOrderId || (ticketRef.current && payload.ticketId === ticketRef.current._id))) {
+          if (payload.message) {
+            setTicket(prev => prev ? { ...prev, messages: [...(prev.messages || []), payload.message] } : prev);
+          }
         }
       });
     } catch (err) {
@@ -1208,7 +1415,7 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
     return () => {
       if (socket) socket.disconnect();
     };
-  }, [ticket?._id, resolvedOrderId, onTicketUpdated]);
+  }, [resolvedOrderId]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -1233,7 +1440,7 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Failed to start support ticket");
       setTicket(data.data);
-      if (onTicketUpdated) onTicketUpdated(resolvedOrderId, data.data);
+      if (onTicketUpdatedRef.current) onTicketUpdatedRef.current(resolvedOrderId, data.data);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -1241,14 +1448,11 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
     }
   };
 
-  const handleSendMessage = async (e) => {
-    e.preventDefault();
-    if (!msgInput.trim() || !ticket?._id || sending) return;
-    const textToSend = msgInput.trim();
+  const handleSendMessageWithText = async (textToSend) => {
+    if (!textToSend || !ticket?._id || sending) return;
     setMsgInput("");
     setSending(true);
 
-    // Optimistically append customer message for immediate UI response
     const optimisticMsg = {
       sender: "customer",
       senderName: "You",
@@ -1271,13 +1475,24 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
       const data = await res.json();
       if (res.ok && data.data) {
         setTicket(data.data);
-        if (onTicketUpdated) onTicketUpdated(resolvedOrderId, data.data);
+        if (onTicketUpdatedRef.current) onTicketUpdatedRef.current(resolvedOrderId, data.data);
       }
     } catch (err) {
       console.error(err);
     } finally {
       setSending(false);
     }
+  };
+
+  const handleSendMessage = (e) => {
+    if (e) e.preventDefault();
+    if (!msgInput.trim()) return;
+    handleSendMessageWithText(msgInput.trim());
+  };
+
+  const sendQuickMessage = (text) => {
+    if (!text) return;
+    handleSendMessageWithText(text);
   };
 
   const handleEscalateToAgent = async () => {
@@ -1291,7 +1506,7 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
       const data = await res.json();
       if (res.ok && data.data) {
         setTicket(data.data);
-        if (onTicketUpdated) onTicketUpdated(order._id, data.data);
+        if (onTicketUpdatedRef.current) onTicketUpdatedRef.current(resolvedOrderId, data.data);
       }
     } catch (err) {
       alert("Error transferring to live agent: " + err.message);
@@ -1428,19 +1643,42 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
             </div>
 
             {ticket.status !== "RESOLVED" && ticket.status !== "CLOSED" ? (
-              <form onSubmit={handleSendMessage} className="chat-input-row">
-                <input
-                  type="text"
-                  className="chat-input-field"
-                  placeholder={ticket.status === "ESCALATED" ? "Type your message to Live Support Agent..." : "Ask AI or type 'talk to agent'..."}
-                  value={msgInput}
-                  onChange={e => setMsgInput(e.target.value)}
-                  disabled={sending}
-                />
-                <button type="submit" className="btn btn-primary" style={{ borderRadius: "24px", padding: "10px 20px" }} disabled={sending || !msgInput.trim()}>
-                  {sending ? "..." : "Send"}
-                </button>
-              </form>
+              <>
+                {/* Instant AI & Support Action Chips */}
+                <div className="quick-chat-chips-row">
+                  <button type="button" className="quick-chip" onClick={() => sendQuickMessage("How do I troubleshoot this product?")}>
+                    ⚡ Troubleshoot
+                  </button>
+                  <button type="button" className="quick-chip" onClick={() => sendQuickMessage("I want a refund credited to my wallet")}>
+                    💰 Request Refund
+                  </button>
+                  <button type="button" className="quick-chip" onClick={() => sendQuickMessage("Can I get a free replacement unit?")}>
+                    📦 Free Replacement
+                  </button>
+                  <button type="button" className="quick-chip" onClick={() => sendQuickMessage("Can I get a discount voucher?")}>
+                    🏷️ Get Voucher
+                  </button>
+                  {ticket.status !== "ESCALATED" && (
+                    <button type="button" className="quick-chip quick-chip-agent" onClick={handleEscalateToAgent}>
+                      👤 Talk to Human Agent
+                    </button>
+                  )}
+                </div>
+
+                <form onSubmit={handleSendMessage} className="chat-input-row">
+                  <input
+                    type="text"
+                    className="chat-input-field"
+                    placeholder={ticket.status === "ESCALATED" ? "Type your message to Live Support Agent..." : "Ask AI or type 'talk to agent'..."}
+                    value={msgInput}
+                    onChange={e => setMsgInput(e.target.value)}
+                    disabled={sending}
+                  />
+                  <button type="submit" className="btn btn-primary" style={{ borderRadius: "24px", padding: "10px 20px" }} disabled={sending || !msgInput.trim()}>
+                    {sending ? "..." : "Send"}
+                  </button>
+                </form>
+              </>
             ) : (
               <div style={{ padding: "14px 20px", textAlign: "center", background: "#f8fafc", color: "#64748b", fontSize: "0.88rem" }}>
                 ✨ This complaint has been resolved. If you need more help, you can open a new ticket anytime.
@@ -1671,7 +1909,7 @@ function SupportDesk() {
                 disabled={actionProcessing}
                 onClick={() => handleTakeAction("REFUND_APPROVED")}
               >
-                💳 Approve Full Refund
+                💳 Approve ₹500 Refund to Wallet
               </button>
               <button
                 type="button"
@@ -1689,7 +1927,7 @@ function SupportDesk() {
                 disabled={actionProcessing}
                 onClick={() => handleTakeAction("GOODWILL_CREDIT")}
               >
-                🏷️ ₹200 Credit Voucher
+                🏷️ Credit ₹200 Goodwill to Wallet
               </button>
               <button
                 type="button"
