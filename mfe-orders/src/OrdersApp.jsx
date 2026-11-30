@@ -893,6 +893,19 @@ function MyOrders() {
     } catch (e) {}
   };
 
+  // Admin and Agent should not access personal orders page
+  useEffect(() => {
+    if (currentUser?.role === "admin") {
+      navigate("/admin", { replace: true });
+    } else if (currentUser?.role === "agent") {
+      navigate("/orders/support-desk", { replace: true });
+    }
+  }, [currentUser, navigate]);
+
+  if (currentUser?.role === "admin" || currentUser?.role === "agent") {
+    return <div className="center-loader"><div className="spinner" /></div>;
+  }
+
   const handleTicketUpdated = useCallback((orderId, ticketData) => {
     setTicketsMap(prev => {
       if (prev[orderId]?.updatedAt === ticketData?.updatedAt && prev[orderId]?.messages?.length === ticketData?.messages?.length) {
@@ -1197,7 +1210,7 @@ function MyOrders() {
                       </button>
 
                       {/* Rating & Review: Only visible to real customers, NEVER shown for sellers */}
-                      {!isSeller && user?.role !== "seller" && (
+                      {!isSeller && currentUser?.role !== "seller" && (
                         reviewsMap[o._id] ? (
                           <span style={{ fontSize: "0.85rem", color: "#f59e0b", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: "4px" }}>
                             {"⭐".repeat(reviewsMap[o._id].rating)} ({reviewsMap[o._id].rating}/5)
@@ -1279,7 +1292,7 @@ function MyOrders() {
       {activeSupportOrder && (
         <SupportDrawerModal
           order={activeSupportOrder}
-          user={user}
+          user={currentUser}
           onClose={() => setActiveSupportOrder(null)}
           onTicketUpdated={handleTicketUpdated}
         />
@@ -1555,9 +1568,12 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
     let socket;
     try {
       socket = io(SOCKET_URL, {
-        transports: ["websocket", "polling"],
-        reconnectionAttempts: 5
+        transports: ["polling"],
+        reconnectionAttempts: 2,
+        autoConnect: false
       });
+      // Attempt connect without throwing loud console websocket handshake 404s on serverless
+      socket.connect();
 
       socket.emit("join_ticket", resolvedOrderId);
 
@@ -1971,9 +1987,12 @@ function SupportDesk() {
     let socket;
     try {
       socket = io(SOCKET_URL, {
-        transports: ["websocket", "polling"],
-        reconnectionAttempts: 5
+        transports: ["polling"],
+        reconnectionAttempts: 2,
+        autoConnect: false
       });
+      // Attempt connect without throwing loud console websocket handshake 404s on serverless
+      socket.connect();
 
       socket.emit("join_agent");
 

@@ -16,9 +16,17 @@ export default function Navbar() {
   const [showWalletModal, setShowWalletModal] = useState(false);
   const [showSpinModal, setShowSpinModal] = useState(false);
 
+  const role = user?.role || "customer";
+  const isCustomer = role === "customer" || !user;
+  const isSeller = role === "seller";
+  const isAdmin = role === "admin";
+  const isAgent = role === "agent";
+  const canHaveWallet = role === "customer" || role === "seller";
+  const canSpinWheel = role === "customer";
+
   const fetchWallet = () => {
     const token = localStorage.getItem("token");
-    if (!token) return;
+    if (!token || !canHaveWallet) return;
     fetch("https://microservices-mu.vercel.app/api/users/wallet/balance", {
       headers: { Authorization: "Bearer " + token }
     })
@@ -30,11 +38,13 @@ export default function Navbar() {
   };
 
   useEffect(() => {
-    if (user) fetchWallet();
-    const sync = () => fetchWallet();
+    if (user && canHaveWallet) fetchWallet();
+    const sync = () => {
+      if (canHaveWallet) fetchWallet();
+    };
     window.addEventListener("wallet-change", sync);
     return () => window.removeEventListener("wallet-change", sync);
-  }, [user]);
+  }, [user, canHaveWallet]);
 
   const handleLogout = () => { logout(); navigate("/login"); setDropOpen(false); };
   const isActive = (path) => location.pathname.startsWith(path) ? "nav-link active" : "nav-link";
@@ -49,30 +59,42 @@ export default function Navbar() {
   return (
     <nav className="navbar">
       <div className="nav-container">
-        <Link to="/products" className="nav-brand" onClick={() => setMobileOpen(false)}>
+        <Link
+          to={isAdmin ? "/admin" : isAgent ? "/orders/support-desk" : "/products"}
+          className="nav-brand"
+          onClick={() => setMobileOpen(false)}
+        >
           <span className="brand-icon">🛒</span>
           <span className="brand-text">ShopZone</span>
         </Link>
 
         <div className={`nav-links ${mobileOpen ? "open" : ""}`}>
-          <Link to="/products" className={isActive("/products")} onClick={() => setMobileOpen(false)}>Products</Link>
-          {user && <Link to="/orders" className={isActive("/orders")} onClick={() => setMobileOpen(false)}>My Orders</Link>}
-          {(user?.role === "agent" || user?.role === "admin") && (
+          {!isAdmin && !isAgent && (
+            <Link to="/products" className={isActive("/products")} onClick={() => setMobileOpen(false)}>Products</Link>
+          )}
+          {user && !isAdmin && !isAgent && (
+            <Link to="/orders" className={isActive("/orders")} onClick={() => setMobileOpen(false)}>
+              {isSeller ? "Customer Orders" : "My Orders"}
+            </Link>
+          )}
+          {(isAgent || isAdmin) && (
             <Link to="/orders/support-desk" className={isActive("/orders/support-desk")} onClick={() => setMobileOpen(false)}>
               🎧 Support Desk
             </Link>
           )}
-          {user?.role === "seller" && (
+          {isSeller && (
             <Link to="/seller" className={isActive("/seller")} onClick={() => setMobileOpen(false)}>
               My Products {!user.isVerified && <span className="pending-badge">Pending</span>}
             </Link>
           )}
-          {user?.role === "admin" && <Link to="/admin" className={isActive("/admin")} onClick={() => setMobileOpen(false)}>Admin Panel</Link>}
+          {isAdmin && (
+            <Link to="/admin" className={isActive("/admin")} onClick={() => setMobileOpen(false)}>Admin Panel</Link>
+          )}
         </div>
 
         <div className="nav-actions">
-          {/* Daily Spin & Win Button */}
-          {user && user.role !== "seller" && (
+          {/* Daily Spin & Win Button - ONLY FOR CUSTOMERS */}
+          {canSpinWheel && (
             <button
               type="button"
               onClick={() => setShowSpinModal(true)}
@@ -96,8 +118,8 @@ export default function Navbar() {
             </button>
           )}
 
-          {/* Interactive Wallet Balance Pill */}
-          {user && user.role !== "seller" && (
+          {/* Interactive Wallet Balance Pill - ONLY FOR CUSTOMER & SELLER */}
+          {canHaveWallet && (
             <span
               style={{
                 background: "#ecfdf5",
@@ -120,10 +142,12 @@ export default function Navbar() {
             </span>
           )}
 
-          <Link to="/orders/cart" className="cart-btn">
-            🛒
-            {count > 0 && <span className="cart-badge">{count}</span>}
-          </Link>
+          {!isAdmin && !isAgent && (
+            <Link to="/orders/cart" className="cart-btn">
+              🛒
+              {count > 0 && <span className="cart-badge">{count}</span>}
+            </Link>
+          )}
 
           {user ? (
             <div className="user-menu" onClick={(e) => { e.stopPropagation(); setDropOpen(!dropOpen); }}>
@@ -142,7 +166,7 @@ export default function Navbar() {
                     {user.role === "seller" && !user.isVerified && (
                       <span className="role-badge role-pending">⏳ Pending Verification</span>
                     )}
-                    {user.role !== "seller" && (
+                    {canHaveWallet && (
                       <span
                         style={{ fontSize: "0.78rem", color: "#059669", fontWeight: 700, marginTop: "4px", display: "block", cursor: "pointer" }}
                         onClick={() => { setDropOpen(false); setShowWalletModal(true); }}

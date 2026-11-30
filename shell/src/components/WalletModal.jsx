@@ -17,8 +17,13 @@ export default function WalletModal({ onClose, onBalanceUpdated }) {
 
   // Deposit Form State
   const [depositAmount, setDepositAmount] = useState("500");
+  const [depositSenderMethod, setDepositSenderMethod] = useState("upi"); // upi | bank
+  const [senderUpiId, setSenderUpiId] = useState("");
+  const [senderAccount, setSenderAccount] = useState("");
+  const [senderIfsc, setSenderIfsc] = useState("");
   const [depProcessing, setDepProcessing] = useState(false);
   const [depSuccessMsg, setDepSuccessMsg] = useState("");
+  const [depError, setDepError] = useState("");
 
   // Withdraw Form State
   const [withdrawAmount, setWithdrawAmount] = useState("");
@@ -55,34 +60,57 @@ export default function WalletModal({ onClose, onBalanceUpdated }) {
   const handleDeposit = async (e) => {
     if (e) e.preventDefault();
     const amt = Number(depositAmount);
+    setDepError("");
+    setDepSuccessMsg("");
+
     if (!amt || amt <= 0) {
-      alert("Please enter a valid deposit amount.");
+      setDepError("Please enter a valid deposit amount.");
       return;
     }
+
+    if (depositSenderMethod === "upi" && !senderUpiId.trim()) {
+      setDepError("Please enter your UPI ID (e.g., yourname@oksbi).");
+      return;
+    }
+
+    if (depositSenderMethod === "bank" && (!senderAccount.trim() || !senderIfsc.trim())) {
+      setDepError("Please enter your Bank Account Number and IFSC Code.");
+      return;
+    }
+
     setDepProcessing(true);
-    setDepSuccessMsg("");
     try {
+      const senderInfo = depositSenderMethod === "upi"
+        ? `Sender UPI: ${senderUpiId.trim()}`
+        : `Sender Acc: ${senderAccount.trim()} (${senderIfsc.trim().toUpperCase()})`;
+
       const res = await fetch(`${API}/users/wallet/deposit`, {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({
           amount: amt,
-          method: "Free Instant UPI Simulation Gateway",
+          method: "Free UPI / Bank Deposit",
+          beneficiaryUpi: "muthu3861406-5@oksbi",
+          senderMethod: depositSenderMethod,
+          senderUpiId: senderUpiId.trim(),
+          senderAccount: senderAccount.trim(),
+          senderIfsc: senderIfsc.trim().toUpperCase(),
+          senderInfo,
           transactionRef: `UPI-${Date.now().toString().slice(-6)}`
         })
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.message || "Deposit simulation failed");
+      if (!res.ok) throw new Error(data.message || "Deposit failed");
 
       setBalance(data.walletBalance);
-      setDepSuccessMsg(`🎉 ₹${amt} deposited successfully! Credited to your ShopZone Wallet.`);
+      setDepSuccessMsg(`🎉 ₹${amt} deposited successfully to muthu3861406-5@oksbi! Credited to your ShopZone Wallet.`);
       window.dispatchEvent(new CustomEvent("wallet-change"));
       if (onBalanceUpdated) onBalanceUpdated(data.walletBalance);
 
       // Refresh transactions
       fetchWalletDetails();
     } catch (err) {
-      alert("Deposit Error: " + err.message);
+      setDepError(err.message || "Failed to process deposit");
     } finally {
       setDepProcessing(false);
     }
@@ -142,7 +170,7 @@ export default function WalletModal({ onClose, onBalanceUpdated }) {
     }
   };
 
-  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=upi://pay?pa=shopzone@mockupi%26pn=ShopZone%20Store%26am=${depositAmount || "100"}%26cu=INR`;
+  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=upi://pay?pa=muthu3861406-5@oksbi%26pn=ShopZone%20Store%26am=${depositAmount || "100"}%26cu=INR`;
 
   return (
     <div className="modal-overlay" onClick={onClose} style={{ zIndex: 100000 }}>
@@ -244,6 +272,11 @@ export default function WalletModal({ onClose, onBalanceUpdated }) {
                 {depSuccessMsg}
               </div>
             )}
+            {depError && (
+              <div style={{ background: "#fef2f2", border: "1.5px solid #fecaca", color: "#991b1b", padding: "12px 16px", borderRadius: "8px", marginBottom: "16px", fontWeight: 600 }}>
+                ⚠️ {depError}
+              </div>
+            )}
 
             <label style={{ fontSize: "0.85rem", fontWeight: 700, color: "#334155" }}>
               Enter Amount to Deposit (₹)
@@ -283,23 +316,126 @@ export default function WalletModal({ onClose, onBalanceUpdated }) {
               ))}
             </div>
 
-            {/* Free Instant UPI QR Simulator */}
+            {/* Beneficiary Platform UPI Info */}
+            <div style={{ background: "#eff6ff", border: "1.5px solid #bfdbfe", borderRadius: "12px", padding: "14px 16px", marginBottom: "18px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
+                <span style={{ fontSize: "0.82rem", color: "#1e40af", fontWeight: 700 }}>Deposit Destination (ShopZone Account):</span>
+                <span style={{ background: "#dbeafe", color: "#1d4ed8", fontSize: "0.72rem", padding: "2px 8px", borderRadius: "10px", fontWeight: 700 }}>Official SBI UPI</span>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "#fff", padding: "8px 12px", borderRadius: "8px", border: "1px solid #dbeafe" }}>
+                <code style={{ fontSize: "0.95rem", fontWeight: 800, color: "#1e3a8a" }}>muthu3861406-5@oksbi</code>
+                <button
+                  type="button"
+                  style={{ background: "none", border: "none", color: "#2563eb", cursor: "pointer", fontWeight: 700, fontSize: "0.8rem" }}
+                  onClick={() => {
+                    navigator.clipboard.writeText("muthu3861406-5@oksbi");
+                    alert("Copied UPI ID: muthu3861406-5@oksbi");
+                  }}
+                >
+                  📋 Copy
+                </button>
+              </div>
+            </div>
+
+            {/* User Sender Details (UPI or Bank Account) */}
+            <div style={{ marginBottom: "18px" }}>
+              <label style={{ fontSize: "0.85rem", fontWeight: 700, color: "#334155", display: "block", marginBottom: "8px" }}>
+                Select Your Payment Source (Deposit From):
+              </label>
+              <div style={{ display: "flex", gap: "10px", marginBottom: "12px" }}>
+                <button
+                  type="button"
+                  style={{
+                    flex: 1,
+                    padding: "8px 14px",
+                    borderRadius: "8px",
+                    border: depositSenderMethod === "upi" ? "1.5px solid #2563eb" : "1px solid #cbd5e1",
+                    background: depositSenderMethod === "upi" ? "#eff6ff" : "#fff",
+                    color: depositSenderMethod === "upi" ? "#1d4ed8" : "#475569",
+                    fontWeight: 700,
+                    fontSize: "0.82rem",
+                    cursor: "pointer"
+                  }}
+                  onClick={() => setDepositSenderMethod("upi")}
+                >
+                  📱 My UPI ID
+                </button>
+                <button
+                  type="button"
+                  style={{
+                    flex: 1,
+                    padding: "8px 14px",
+                    borderRadius: "8px",
+                    border: depositSenderMethod === "bank" ? "1.5px solid #2563eb" : "1px solid #cbd5e1",
+                    background: depositSenderMethod === "bank" ? "#eff6ff" : "#fff",
+                    color: depositSenderMethod === "bank" ? "#1d4ed8" : "#475569",
+                    fontWeight: 700,
+                    fontSize: "0.82rem",
+                    cursor: "pointer"
+                  }}
+                  onClick={() => setDepositSenderMethod("bank")}
+                >
+                  🏦 My Bank Account
+                </button>
+              </div>
+
+              {depositSenderMethod === "upi" ? (
+                <div>
+                  <label style={{ fontSize: "0.78rem", fontWeight: 600, color: "#64748b" }}>Enter Your Sender UPI ID</label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    placeholder="e.g. user@oksbi, yourname@okaxis, 9876543210@paytm"
+                    value={senderUpiId}
+                    onChange={e => setSenderUpiId(e.target.value)}
+                    style={{ marginTop: "4px", padding: "9px 12px", borderRadius: "8px", border: "1px solid #cbd5e1" }}
+                  />
+                </div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                  <div>
+                    <label style={{ fontSize: "0.78rem", fontWeight: 600, color: "#64748b" }}>Bank Account Number</label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      placeholder="e.g. 100234567890"
+                      value={senderAccount}
+                      onChange={e => setSenderAccount(e.target.value)}
+                      style={{ marginTop: "4px", padding: "9px 12px", borderRadius: "8px", border: "1px solid #cbd5e1" }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: "0.78rem", fontWeight: 600, color: "#64748b" }}>Bank IFSC Code</label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      placeholder="e.g. SBIN0001234"
+                      value={senderIfsc}
+                      onChange={e => setSenderIfsc(e.target.value.toUpperCase())}
+                      style={{ marginTop: "4px", padding: "9px 12px", borderRadius: "8px", border: "1px solid #cbd5e1" }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Free Instant UPI QR Scanner */}
             <div style={{ background: "#f8fafc", border: "1.5px dashed #cbd5e1", borderRadius: "12px", padding: "16px", textAlign: "center", marginBottom: "16px" }}>
               <div style={{ fontWeight: 700, color: "#1e293b", fontSize: "0.92rem", marginBottom: "4px" }}>
-                📱 Instant Free UPI / QR Code Simulator
+                📱 Instant QR Scan & Pay to muthu3861406-5@oksbi
               </div>
               <p style={{ color: "#64748b", fontSize: "0.78rem", margin: "0 0 12px" }}>
-                Scan or click simulation button below to deposit directly without third-party fees:
+                Scan with GPay, PhonePe, Paytm, or BHIM to pay directly to official merchant VPA:
               </p>
               <div style={{ display: "inline-block", padding: "8px", background: "#fff", borderRadius: "8px", border: "1px solid #e2e8f0" }}>
                 <img
                   src={qrUrl}
-                  alt="Simulated UPI QR"
+                  alt="UPI QR to muthu3861406-5@oksbi"
                   style={{ width: "140px", height: "140px", display: "block" }}
                 />
               </div>
               <div style={{ marginTop: "10px", fontSize: "0.82rem", color: "#334155" }}>
-                Virtual VPA: <code>shopzone@mockupi</code> • Amount: <strong>₹{depositAmount || "0"}</strong>
+                Pay To: <code>muthu3861406-5@oksbi</code> • Amount: <strong>₹{depositAmount || "0"}</strong>
               </div>
             </div>
 
@@ -310,7 +446,7 @@ export default function WalletModal({ onClose, onBalanceUpdated }) {
               disabled={depProcessing || !depositAmount}
               onClick={handleDeposit}
             >
-              {depProcessing ? "Simulating Payment..." : `⚡ Confirm Simulated Payment (+₹${depositAmount || "0"})`}
+              {depProcessing ? "Processing Deposit..." : `⚡ Confirm & Credit Deposit (+₹${depositAmount || "0"})`}
             </button>
           </div>
         )}
