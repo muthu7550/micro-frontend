@@ -2,6 +2,8 @@ import React, { useState, useEffect } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useCart } from "../context/CartContext";
+import WalletModal from "./WalletModal";
+import DailySpinModal from "./DailySpinModal";
 
 export default function Navbar() {
   const { user, logout } = useAuth();
@@ -11,6 +13,8 @@ export default function Navbar() {
   const [dropOpen, setDropOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [walletBal, setWalletBal] = useState(0);
+  const [showWalletModal, setShowWalletModal] = useState(false);
+  const [showSpinModal, setShowSpinModal] = useState(false);
 
   const fetchWallet = () => {
     const token = localStorage.getItem("token");
@@ -67,11 +71,55 @@ export default function Navbar() {
         </div>
 
         <div className="nav-actions">
+          {/* Daily Spin & Win Button */}
           {user && user.role !== "seller" && (
-            <span style={{ background: "#ecfdf5", color: "#059669", border: "1px solid #a7f3d0", padding: "4px 10px", borderRadius: "12px", fontSize: "0.78rem", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: "4px" }} title="ShopZone Wallet Balance">
+            <button
+              type="button"
+              onClick={() => setShowSpinModal(true)}
+              style={{
+                background: "linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%)",
+                color: "#0f172a",
+                border: "none",
+                padding: "5px 12px",
+                borderRadius: "14px",
+                fontSize: "0.78rem",
+                fontWeight: 800,
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "4px",
+                boxShadow: "0 2px 8px rgba(245, 158, 11, 0.3)"
+              }}
+              title="Daily Spin & Win Offer Money & Vouchers"
+            >
+              🎰 Spin & Win!
+            </button>
+          )}
+
+          {/* Interactive Wallet Balance Pill */}
+          {user && user.role !== "seller" && (
+            <span
+              style={{
+                background: "#ecfdf5",
+                color: "#059669",
+                border: "1.5px solid #a7f3d0",
+                padding: "4px 10px",
+                borderRadius: "12px",
+                fontSize: "0.78rem",
+                fontWeight: 700,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "4px",
+                cursor: "pointer",
+                transition: "all 0.2s ease"
+              }}
+              onClick={() => setShowWalletModal(true)}
+              title="Click to Deposit, Withdraw or View Wallet Passbook"
+            >
               💳 ₹{walletBal.toFixed(2)}
             </span>
           )}
+
           <Link to="/orders/cart" className="cart-btn">
             🛒
             {count > 0 && <span className="cart-badge">{count}</span>}
@@ -95,8 +143,11 @@ export default function Navbar() {
                       <span className="role-badge role-pending">⏳ Pending Verification</span>
                     )}
                     {user.role !== "seller" && (
-                      <span style={{ fontSize: "0.78rem", color: "#059669", fontWeight: 700, marginTop: "4px", display: "block" }}>
-                        💳 Wallet: ₹{walletBal.toFixed(2)}
+                      <span
+                        style={{ fontSize: "0.78rem", color: "#059669", fontWeight: 700, marginTop: "4px", display: "block", cursor: "pointer" }}
+                        onClick={() => { setDropOpen(false); setShowWalletModal(true); }}
+                      >
+                        💳 Wallet: ₹{walletBal.toFixed(2)} (Deposit / Withdraw)
                       </span>
                     )}
                   </div>
@@ -117,6 +168,22 @@ export default function Navbar() {
           {mobileOpen ? "✕" : "☰"}
         </button>
       </div>
+
+      {/* Wallet Deposit & Withdrawal Modal */}
+      {showWalletModal && (
+        <WalletModal
+          onClose={() => setShowWalletModal(false)}
+          onBalanceUpdated={(newBal) => setWalletBal(newBal)}
+        />
+      )}
+
+      {/* Daily Spin & Win Game Modal */}
+      {showSpinModal && (
+        <DailySpinModal
+          user={user}
+          onClose={() => setShowSpinModal(false)}
+        />
+      )}
     </nav>
   );
 }

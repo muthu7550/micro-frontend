@@ -1214,3 +1214,97 @@ hr {
     font-size: 0.8rem !important;
   }
 }
+
+/* ==========================================================================
+   Order Tracking Timeline & Prominent Mobile Track Button Styles
+   ========================================================================== */
+.btn-track-order {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1.5px solid #bfdbfe;
+  padding: 8px 16px;
+  border-radius: 8px;
+  font-weight: 700;
+  font-size: 0.85rem;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.btn-track-order:hover {
+  background: #dbeafe;
+  border-color: #3b82f6;
+  color: #1e40af;
+}
+
+@media (max-width: 640px) {
+  .btn-track-order {
+    width: 100% !important;
+    justify-content: center !important;
+    padding: 10px 14px !important;
+    font-size: 0.9rem !important;
+    margin-bottom: 6px;
+  }
+}
+
+.track-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  position: relative;
+  margin: 16px 0;
+}
+.track-step {
+  display: flex;
+  gap: 16px;
+  position: relative;
+  padding-bottom: 24px;
+}
+.track-step:last-child {
+  padding-bottom: 0;
+}
+.track-step::before {
+  content: '';
+  position: absolute;
+  left: 17px;
+  top: 36px;
+  bottom: 0;
+  width: 2px;
+  background: #e2e8f0;
+}
+.track-step:last-child::before {
+  display: none;
+}
+.track-step.step-done::before {
+  background: #10b981;
+}
+.track-step.step-current::before {
+  background: #3b82f6;
+}
+.track-step-indicator {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #f1f5f9;
+  border: 2px solid #cbd5e1;
+  font-size: 1rem;
+  z-index: 1;
+  flex-shrink: 0;
+}
+.track-step.step-done .track-step-indicator {
+  background: #dcfce7;
+  border-color: #10b981;
+}
+.track-step.step-current .track-step-indicator {
+  background: #dbeafe;
+  border-color: #2563eb;
+  box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.15);
+}
+.track-step-content {
+  flex: 1;
+  padding-top: 6px;
+}

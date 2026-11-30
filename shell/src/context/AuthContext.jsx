@@ -102,6 +102,21 @@ export function AuthProvider({ children }) {
           }
         }
       });
+
+      socket.on("wallet_updated", (payload) => {
+        if (payload?.userId === uid) {
+          if (payload.walletBalance !== undefined) {
+            const updated = {
+              ...(userRef.current || {}),
+              walletBalance: payload.walletBalance,
+              ...(payload.vouchers ? { vouchers: payload.vouchers } : {})
+            };
+            localStorage.setItem("user", JSON.stringify(updated));
+            setUser(updated);
+            window.dispatchEvent(new CustomEvent("wallet-change"));
+          }
+        }
+      });
     } catch (err) {
       console.warn("Auth socket error:", err);
     }

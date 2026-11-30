@@ -111,12 +111,12 @@ function Dashboard() {
 // ——— Comprehensive Seller Verification & Audit Modal ———
 function SellerVerificationModal({ seller, onClose, onVerified }) {
   const [checks, setChecks] = useState({
-    gstn: true,
-    identity: true,
-    contact: true,
-    address: true
+    gstn: !!seller.gstn,
+    identity: null,
+    contact: null,
+    address: null
   });
-  const [rejectionNote, setRejectionNote] = useState("");
+  const [rejectionNote, setRejectionNote] = useState(seller.rejectionReason || "");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
@@ -124,9 +124,14 @@ function SellerVerificationModal({ seller, onClose, onVerified }) {
     setChecks(prev => ({ ...prev, [key]: val }));
   };
 
-  const allPassed = Object.values(checks).every(Boolean);
+  const allPassed = checks.gstn === true && checks.identity === true && checks.contact === true && checks.address === true;
+  const anyRejected = checks.gstn === false || checks.identity === false || checks.contact === false || checks.address === false;
 
   const handleDecision = async (status) => {
+    if (status === "approved" && !allPassed) {
+      setError("Cannot activate: All 4 checklist criteria must be verified with ✓ Pass before final activation.");
+      return;
+    }
     setSubmitting(true);
     setError("");
     try {
@@ -135,7 +140,7 @@ function SellerVerificationModal({ seller, onClose, onVerified }) {
         headers: authHeaders(),
         body: JSON.stringify({
           status,
-          reason: rejectionNote,
+          reason: rejectionNote || (status === "rejected" ? "Verification criteria failed. Please re-upload your business details." : ""),
           checklist: checks
         })
       });
@@ -271,25 +276,31 @@ function SellerVerificationModal({ seller, onClose, onVerified }) {
             })}
           </div>
 
-          {/* Rejection Note if any check rejected */}
+          {/* Rejection Note if any check rejected or not all passed */}
+          {anyRejected && (
+            <div style={{ marginTop: "12px", padding: "10px 14px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", color: "#991b1b", fontSize: "0.85rem" }}>
+              <strong>⚠️ Final Activation Disabled:</strong> One or more audit checklist criteria were rejected. You cannot activate this account until all criteria pass. Please enter notes below and submit rejection so the seller is instructed to re-upload documents or correct their profile details.
+            </div>
+          )}
+
           {!allPassed && (
-            <div style={{ marginTop: "10px" }}>
-              <label style={{ fontSize: "0.82rem", fontWeight: 700, color: "#b91c1c" }}>
-                Rejection Reason / Required Re-submissions:
+            <div style={{ marginTop: "12px" }}>
+              <label style={{ fontSize: "0.82rem", fontWeight: 700, color: anyRejected ? "#b91c1c" : "#334155" }}>
+                Rejection Reason / Required Re-submissions for Seller:
               </label>
               <textarea
                 className="form-control"
                 rows={2}
-                placeholder="Explain why verification failed (e.g., Invalid GSTN document, address unverified)..."
+                placeholder="Explain why verification failed (e.g., GSTN does not match business name, warehouse address unverified). Seller will be asked to re-upload..."
                 value={rejectionNote}
                 onChange={e => setRejectionNote(e.target.value)}
-                style={{ marginTop: "4px", borderColor: "#fca5a5" }}
+                style={{ marginTop: "4px", borderColor: anyRejected ? "#fca5a5" : "#cbd5e1", width: "100%", padding: "8px 12px", borderRadius: "6px" }}
               />
             </div>
           )}
         </div>
 
-        <div className="modal-footer" style={{ background: "#f8fafc", gap: "10px" }}>
+        <div className="modal-footer" style={{ background: "#f8fafc", gap: "10px", display: "flex", justifyContent: "flex-end" }}>
           <button type="button" className="btn btn-ghost" onClick={onClose} disabled={submitting}>
             Cancel
           </button>
@@ -298,16 +309,22 @@ function SellerVerificationModal({ seller, onClose, onVerified }) {
             className="btn btn-danger"
             disabled={submitting}
             onClick={() => handleDecision("rejected")}
-            style={{ background: "#ef4444", borderColor: "#ef4444" }}
+            style={{ background: "#ef4444", borderColor: "#ef4444", color: "#fff" }}
           >
-            {submitting ? "Processing..." : "✕ Reject Application"}
+            {submitting ? "Processing..." : "✕ Reject Application & Request Re-upload"}
           </button>
           <button
             type="button"
             className="btn btn-success"
-            disabled={submitting}
+            disabled={submitting || !allPassed}
             onClick={() => handleDecision("approved")}
-            style={{ background: "#10b981", borderColor: "#10b981" }}
+            style={{
+              background: allPassed ? "#10b981" : "#94a3b8",
+              borderColor: allPassed ? "#10b981" : "#94a3b8",
+              color: "#fff",
+              cursor: allPassed ? "pointer" : "not-allowed"
+            }}
+            title={allPassed ? "Activate this seller account" : "All 4 criteria must be marked ✓ Pass before activation is enabled"}
           >
             {submitting ? "Activating..." : "✓ Final Approve for Activation"}
           </button>
@@ -367,6 +384,15 @@ function Users() {
         if (payload?.userId) {
           setUsers(prev => prev.map(u => u._id === payload.userId ? { ...u, isBlocked: false } : u));
         }
+      });
+
+      // Auto-update admin users list on new account registration or user update
+      socket.on("user_registered", () => {
+        fetchUsers();
+      });
+
+      socket.on("user_updated", () => {
+        fetchUsers();
       });
     } catch {}
 

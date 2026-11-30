@@ -864,6 +864,7 @@ function MyOrders() {
   const [ticketsMap, setTicketsMap] = useState({});
   const [activeReviewOrder, setActiveReviewOrder] = useState(null);
   const [activeSupportOrder, setActiveSupportOrder] = useState(null);
+  const [activeTrackOrder, setActiveTrackOrder] = useState(null);
   const navigate = useNavigate();
 
   const handleTicketUpdated = useCallback((orderId, ticketData) => {
@@ -1093,6 +1094,21 @@ function MyOrders() {
                   <strong className="order-amount">₹{formatPrice(o.totalAmount)}</strong>
                 </div>
 
+                {/* Replacement Status Alert if initiated */}
+                {o.replacementStatus && (
+                  <div style={{ marginTop: "12px", padding: "10px 14px", background: "#f0fdf4", border: "1.5px solid #86efac", borderRadius: "8px", color: "#166534", fontSize: "0.85rem", display: "flex", alignItems: "center", gap: "10px" }}>
+                    <span style={{ fontSize: "1.2rem" }}>🔄</span>
+                    <div>
+                      <strong>Free Replacement Active:</strong> {o.replacementStatus}
+                      {o.replacementTrackingId && (
+                        <span style={{ marginLeft: "10px", fontFamily: "monospace", background: "#dcfce7", border: "1px solid #bbf7d0", padding: "2px 8px", borderRadius: "4px", fontWeight: 700 }}>
+                          Ref: {o.replacementTrackingId}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {/* Seller Order Fulfillment Controls */}
                 {isSeller && tab === "customer_orders" && (
                   <div className="order-seller-actions" style={{ marginTop: "14px", paddingTop: "12px", borderTop: "1px dashed #e2e8f0", display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
@@ -1141,10 +1157,19 @@ function MyOrders() {
                   </div>
                 )}
 
-                {/* Customer Actions: Rating & Help Support / Raise Complaint */}
+                {/* Customer Actions: Rating & Help Support / Raise Complaint / Track Order */}
                 {(!isSeller || tab === "my_purchases") && (
                   <div className="order-delivered-actions" style={{ marginTop: "14px", paddingTop: "12px", borderTop: "1px dashed #e2e8f0", display: "flex", gap: "10px", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
                     <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                      {/* Prominent Track Order button - works on desktop & full width on mobile */}
+                      <button
+                        type="button"
+                        className="btn-track-order"
+                        onClick={() => setActiveTrackOrder(o)}
+                      >
+                        📍 Track Order
+                      </button>
+
                       {/* Rating & Review: Only visible to real customers, NEVER shown for sellers */}
                       {!isSeller && user?.role !== "seller" && (
                         reviewsMap[o._id] ? (
@@ -1179,7 +1204,7 @@ function MyOrders() {
                       )}
                     </div>
 
-                    <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                    <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
@@ -1201,7 +1226,7 @@ function MyOrders() {
                           }}
                           onClick={() => setActiveSupportOrder(o)}
                         >
-                          {ticketsMap[o._id].status === "RESOLVED" ? "✅ Complaint Resolved" : ticketsMap[o._id].status === "ESCALATED" ? "🔥 Agent Connected (Chat)" : "🤖 AI Support Active"}
+                          {ticketsMap[o._id].status === "RESOLVED" ? "✅ Complaint Resolved" : ticketsMap[o._id].status === "ESCALATED" ? "🔥 Agent Connected (Chat)" : ticketsMap[o._id].status === "CLOSED" ? "🔒 Conversation Closed" : "🤖 AI Support Active"}
                         </span>
                       )}
                     </div>
@@ -1231,6 +1256,14 @@ function MyOrders() {
           user={user}
           onClose={() => setActiveSupportOrder(null)}
           onTicketUpdated={handleTicketUpdated}
+        />
+      )}
+
+      {/* Visual Order Tracking Modal */}
+      {activeTrackOrder && (
+        <TrackOrderModal
+          order={activeTrackOrder}
+          onClose={() => setActiveTrackOrder(null)}
         />
       )}
     </div>
@@ -1327,6 +1360,113 @@ function ReviewModal({ order, onClose, onReviewSubmitted }) {
             </button>
           </div>
         </form>
+      </div>
+    </div>
+  );
+}
+
+// ——— Visual Real-Time Order Tracking Modal ———
+function TrackOrderModal({ order, onClose }) {
+  if (!order) return null;
+  const status = order.status || "PENDING";
+  const steps = [
+    { key: "CONFIRMED", label: "Order Placed & Confirmed", desc: "Order details received and verified", icon: "📝" },
+    { key: "PROCESSING", label: "Processing & Packaging", desc: "Warehouse / Seller is packing your items", icon: "⚙️" },
+    { key: "SHIPPED", label: "Shipped & In Transit", desc: "Package handed over to Express Logistics", icon: "🚚" },
+    { key: "OUT_FOR_DELIVERY", label: "Out for Delivery", desc: "Delivery partner is en route to your address", icon: "🛵" },
+    { key: "DELIVERED", label: "Delivered", desc: "Package safely delivered to your doorstep", icon: "✅" }
+  ];
+
+  const statusIndexMap = {
+    PENDING: 0,
+    CONFIRMED: 0,
+    PAID: 0,
+    PROCESSING: 1,
+    SHIPPED: 2,
+    DELIVERED: 4,
+    CANCELLED: -1
+  };
+
+  const currentIndex = statusIndexMap[status] ?? 0;
+  const trackingNumber = order.replacementTrackingId || `TRK-SZ-${(order._id || "").slice(-6).toUpperCase() || "774921"}`;
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal-card" style={{ maxWidth: "600px", width: "95%" }} onClick={e => e.stopPropagation()}>
+        <div className="modal-header" style={{ borderBottom: "1px solid #e2e8f0" }}>
+          <div>
+            <h3 className="modal-title" style={{ margin: 0 }}>📍 Real-Time Order Tracking</h3>
+            <small style={{ color: "#64748b" }}>Order ID: <code>{order._id}</code></small>
+          </div>
+          <button className="modal-close-btn" onClick={onClose}>✕</button>
+        </div>
+
+        <div className="modal-body" style={{ padding: "20px" }}>
+          {/* Tracking Summary Card */}
+          <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "14px", marginBottom: "18px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
+              <div>
+                <small style={{ color: "#64748b", textTransform: "uppercase", fontSize: "0.72rem", fontWeight: 700 }}>Courier Partner</small>
+                <div style={{ fontWeight: 700, color: "#1e293b", fontSize: "0.95rem" }}>⚡ ShopZone Express Logistics</div>
+              </div>
+              <div>
+                <small style={{ color: "#64748b", textTransform: "uppercase", fontSize: "0.72rem", fontWeight: 700 }}>Tracking Reference</small>
+                <div style={{ fontFamily: "monospace", fontWeight: 700, color: "#2563eb", fontSize: "0.92rem" }}>{trackingNumber}</div>
+              </div>
+              <div>
+                <small style={{ color: "#64748b", textTransform: "uppercase", fontSize: "0.72rem", fontWeight: 700 }}>Delivery Timeline</small>
+                <div style={{ fontWeight: 700, color: status === "DELIVERED" ? "#059669" : "#2563eb", fontSize: "0.92rem" }}>
+                  {status === "DELIVERED" ? "Delivered ✅" : "Within 2-3 Business Days"}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Replacement banner if active */}
+          {order.replacementStatus && (
+            <div style={{ background: "#ecfdf5", border: "1.5px solid #86efac", borderRadius: "8px", padding: "12px 14px", marginBottom: "16px", color: "#065f46" }}>
+              <div style={{ fontWeight: 700, display: "flex", alignItems: "center", gap: "6px" }}>
+                <span>🔄 Free Replacement Dispatched</span>
+              </div>
+              <p style={{ margin: "4px 0 0", fontSize: "0.85rem" }}>
+                {order.replacementStatus}. Your replacement tracking ID is <strong>{order.replacementTrackingId || trackingNumber}</strong>.
+              </p>
+            </div>
+          )}
+
+          {/* Timeline Visual Steps */}
+          <div className="track-timeline">
+            {steps.map((st, idx) => {
+              const isPast = idx < currentIndex;
+              const isCurrent = idx === currentIndex && status !== "CANCELLED";
+              return (
+                <div key={st.key} className={`track-step ${isPast ? "step-done" : isCurrent ? "step-current" : "step-pending"}`}>
+                  <div className="track-step-indicator">
+                    <span className="step-icon">{st.icon}</span>
+                  </div>
+                  <div className="track-step-content">
+                    <div className="step-title" style={{ fontWeight: isCurrent ? 800 : 600, color: isCurrent ? "#2563eb" : isPast ? "#166534" : "#64748b" }}>
+                      {st.label}
+                      {isCurrent && <span style={{ marginLeft: "8px", fontSize: "0.72rem", padding: "2px 8px", background: "#dbeafe", color: "#1d4ed8", borderRadius: "10px" }}>Current Status</span>}
+                    </div>
+                    <div className="step-desc" style={{ fontSize: "0.82rem", color: "#64748b", marginTop: "2px" }}>
+                      {st.desc}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Delivery Address Details */}
+          <div style={{ marginTop: "18px", paddingTop: "12px", borderTop: "1px solid #e2e8f0", fontSize: "0.85rem", color: "#475569" }}>
+            📍 <strong>Shipping Address:</strong> {formatAddress(order.shippingAddress)}
+          </div>
+        </div>
+
+        <div className="modal-footer" style={{ borderTop: "1px solid #e2e8f0", padding: "12px 20px", display: "flex", justifyContent: "flex-end" }}>
+          <button type="button" className="btn btn-primary" onClick={onClose}>Close Tracker</button>
+        </div>
       </div>
     </div>
   );
@@ -1515,6 +1655,24 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
     }
   };
 
+  const handleCloseConversation = async () => {
+    if (!ticket?._id) return;
+    if (!window.confirm("Close this support conversation? You can start a fresh conversation anytime.")) return;
+    try {
+      const res = await fetch(`${API}/support/tickets/${ticket._id}/close`, {
+        method: "PUT",
+        headers: authHeaders()
+      });
+      const data = await res.json();
+      if (res.ok && data.data) {
+        setTicket(data.data);
+        if (onTicketUpdatedRef.current) onTicketUpdatedRef.current(resolvedOrderId, data.data);
+      }
+    } catch (err) {
+      alert("Error closing conversation: " + err.message);
+    }
+  };
+
   const topicOptions = [
     { id: "defective", label: "⚡ Defective / Broken" },
     { id: "wrong_item", label: "📦 Wrong Item Sent" },
@@ -1533,7 +1691,20 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
             <h3 style={{ margin: 0, fontSize: "1.1rem" }}>🛡️ Customer Care & AI Support</h3>
             <small style={{ color: "#94a3b8" }}>Order #{order._id?.slice(-8) || "REF"} • {productName}</small>
           </div>
-          <button className="modal-close-btn" style={{ color: "#fff" }} onClick={onClose}>✕</button>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            {ticket && ticket.status !== "CLOSED" && ticket.status !== "RESOLVED" && (
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                style={{ color: "#f87171", borderColor: "#f87171", padding: "4px 10px", fontSize: "0.78rem" }}
+                onClick={handleCloseConversation}
+                title="End and close this support conversation"
+              >
+                🔒 Exit Chat
+              </button>
+            )}
+            <button className="modal-close-btn" style={{ color: "#fff" }} onClick={onClose}>✕</button>
+          </div>
         </div>
 
         {/* Status bar */}
@@ -1680,8 +1851,24 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
                 </form>
               </>
             ) : (
-              <div style={{ padding: "14px 20px", textAlign: "center", background: "#f8fafc", color: "#64748b", fontSize: "0.88rem" }}>
-                ✨ This complaint has been resolved. If you need more help, you can open a new ticket anytime.
+              <div style={{ padding: "18px 20px", textAlign: "center", background: "#f8fafc", borderTop: "1px solid #e2e8f0" }}>
+                <div style={{ color: "#334155", fontSize: "0.92rem", fontWeight: 700, marginBottom: "6px" }}>
+                  {ticket.status === "CLOSED" ? "🔒 This support conversation is closed." : "✅ This customer inquiry has been resolved."}
+                </div>
+                <p style={{ color: "#64748b", fontSize: "0.82rem", margin: "0 0 14px" }}>
+                  Need more help with another question, replacement, or new problem?
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  style={{ borderRadius: "20px", padding: "8px 24px", background: "#4f46e5" }}
+                  onClick={() => {
+                    setTicket(null);
+                    setDescription("");
+                  }}
+                >
+                  ➕ Start New Support Session
+                </button>
               </div>
             )}
           </>
@@ -1700,6 +1887,7 @@ function SupportDesk() {
   const [replyText, setReplyText] = useState("");
   const [sending, setSending] = useState(false);
   const [actionProcessing, setActionProcessing] = useState(false);
+  const [showPastHistory, setShowPastHistory] = useState(false);
   const messagesEndRef = useRef(null);
 
   const fetchTickets = useCallback(async () => {
@@ -1819,6 +2007,34 @@ function SupportDesk() {
     }
   };
 
+  const handleAgentCloseTicket = async () => {
+    if (!selectedTicket?._id || actionProcessing) return;
+    if (!window.confirm("Close and end this customer support conversation?")) return;
+    setActionProcessing(true);
+    try {
+      const res = await fetch(`${API}/support/tickets/${selectedTicket._id}/close`, {
+        method: "PUT",
+        headers: authHeaders(),
+        body: JSON.stringify({ closerName: "Support Agent" })
+      });
+      const data = await res.json();
+      if (res.ok && data.data) {
+        setSelectedTicket(data.data);
+        setTickets(prev => prev.map(t => t._id === data.data._id ? data.data : t));
+      }
+    } catch (e) {
+      alert("Error closing ticket: " + e.message);
+    } finally {
+      setActionProcessing(false);
+    }
+  };
+
+  const pastTickets = tickets.filter(t =>
+    t._id !== selectedTicket?._id &&
+    ((selectedTicket?.userId && t.userId === selectedTicket.userId) ||
+     (selectedTicket?.userEmail && t.userEmail && t.userEmail === selectedTicket.userEmail))
+  );
+
   const filteredTickets = tickets.filter(t => {
     if (filter === "ESCALATED") return t.status === "ESCALATED";
     if (filter === "AI_HANDLING") return t.status === "AI_HANDLING";
@@ -1937,7 +2153,57 @@ function SupportDesk() {
               >
                 ✅ Mark Resolved
               </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                style={{ color: "#ef4444", borderColor: "#fca5a5" }}
+                disabled={actionProcessing || selectedTicket.status === "CLOSED"}
+                onClick={handleAgentCloseTicket}
+                title="End and lock this conversation"
+              >
+                🔒 Close Ticket
+              </button>
             </div>
+
+            {/* Expandable Past Customer Support History for Context */}
+            {pastTickets.length > 0 && (
+              <div style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", padding: "10px 18px" }}>
+                <div
+                  style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer" }}
+                  onClick={() => setShowPastHistory(prev => !prev)}
+                >
+                  <span style={{ fontSize: "0.85rem", fontWeight: 700, color: "#334155" }}>
+                    📜 Relevant Past Customer Complaints ({pastTickets.length} previous tickets)
+                  </span>
+                  <span style={{ fontSize: "0.8rem", color: "#6366f1", fontWeight: 600 }}>
+                    {showPastHistory ? "▲ Hide Past Chats" : "▼ View Relevant Past History"}
+                  </span>
+                </div>
+
+                {showPastHistory && (
+                  <div style={{ marginTop: "10px", maxHeight: "170px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "8px" }}>
+                    {pastTickets.map(pt => (
+                      <div key={pt._id} style={{ background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "8px", padding: "8px 12px", fontSize: "0.82rem" }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontWeight: 700 }}>
+                          <span>📦 {pt.productName || "Product"} (Order #{pt.orderId?.slice(-6)})</span>
+                          <span style={{ padding: "2px 6px", borderRadius: "8px", fontSize: "0.72rem", background: pt.status === "RESOLVED" ? "#dcfce7" : "#f1f5f9", color: pt.status === "RESOLVED" ? "#166534" : "#475569" }}>
+                            {pt.status}
+                          </span>
+                        </div>
+                        <div style={{ color: "#475569", marginTop: "3px" }}>
+                          Issue: <strong>{pt.topic}</strong> — {pt.description}
+                        </div>
+                        {pt.resolution && (
+                          <div style={{ marginTop: "4px", padding: "3px 8px", background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: "4px", color: "#166534" }}>
+                            Action Taken: {pt.resolution.action} {pt.resolution.walletCredited ? `(₹${pt.resolution.walletCredited} credited to user wallet)` : ""}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Chat Messages */}
             <div className="chat-messages-container">
