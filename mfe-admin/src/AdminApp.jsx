@@ -359,31 +359,36 @@ function Users() {
 
   useEffect(() => { fetchUsers(); }, [fetchUsers]);
 
-  // Real-time synchronization for instant approval and block across all active admin sessions
+  // Real-time synchronization for instant approval, registration and block across all active admin sessions
   useEffect(() => {
     let socket;
     try {
       socket = io(SOCKET_URL, {
-        transports: ["websocket", "polling"],
-        reconnectionAttempts: 5
+        transports: ["polling"],
+        reconnectionAttempts: 2,
+        autoConnect: false
       });
+      socket.connect();
 
       socket.on("user_verified", (payload) => {
         if (payload?.userId) {
-          setUsers(prev => prev.map(u => u._id === payload.userId ? { ...u, isVerified: payload.isVerified } : u));
+          setUsers(prev => prev.map(u => u._id === payload.userId ? { ...u, isVerified: payload.isVerified, status: payload.status } : u));
         }
+        fetchUsers();
       });
 
       socket.on("user_blocked", (payload) => {
         if (payload?.userId) {
           setUsers(prev => prev.map(u => u._id === payload.userId ? { ...u, isBlocked: true } : u));
         }
+        fetchUsers();
       });
 
       socket.on("user_unblocked", (payload) => {
         if (payload?.userId) {
           setUsers(prev => prev.map(u => u._id === payload.userId ? { ...u, isBlocked: false } : u));
         }
+        fetchUsers();
       });
 
       // Auto-update admin users list on new account registration or user update
@@ -396,10 +401,27 @@ function Users() {
       });
     } catch {}
 
+    // Silent background poll (every 3 seconds) for serverless environments
+    const timer = setInterval(() => {
+      fetch(`${API}/users`, { headers: authHeaders() })
+        .then(r => r.json())
+        .then(d => {
+          const fresh = toArray(d, "users");
+          setUsers(prev => {
+            if (fresh.length !== prev.length || fresh.some((fu, i) => fu._id !== prev[i]?._id || fu.isVerified !== prev[i]?.isVerified || fu.isBlocked !== prev[i]?.isBlocked)) {
+              return fresh;
+            }
+            return prev;
+          });
+        })
+        .catch(() => {});
+    }, 3000);
+
     return () => {
       if (socket) socket.disconnect();
+      clearInterval(timer);
     };
-  }, []);
+  }, [fetchUsers]);
 
   const verifyUser = async (id) => {
     setActionLoading(id);
@@ -480,10 +502,12 @@ function Users() {
                             🔍 Review & Verify
                           </button>
                         )}
-                        {!u.isBlocked ? (
-                          <button className="btn btn-danger btn-xs" disabled={actionLoading === u._id} onClick={() => blockUser(u._id)}>Block</button>
-                        ) : (
-                          <button className="btn btn-success btn-xs" disabled={actionLoading === u._id} onClick={() => unblockUser(u._id)}>Unblock</button>
+                        {u.role !== "admin" && (
+                          !u.isBlocked ? (
+                            <button className="btn btn-danger btn-xs" disabled={actionLoading === u._id} onClick={() => blockUser(u._id)}>Block</button>
+                          ) : (
+                            <button className="btn btn-success btn-xs" disabled={actionLoading === u._id} onClick={() => unblockUser(u._id)}>Unblock</button>
+                          )
                         )}
                       </div>
                     </td>
