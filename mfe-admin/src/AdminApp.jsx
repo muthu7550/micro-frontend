@@ -1,8 +1,10 @@
 import React, { useEffect, useState, useCallback } from "react";
 import { Routes, Route, NavLink, useNavigate } from "react-router-dom";
+import { io } from "socket.io-client";
 import "./admin.css";
 
 const API = (typeof process !== "undefined" && process.env.REACT_APP_API_URL) || "https://microservices-mu.vercel.app/api";
+const SOCKET_URL = (typeof process !== "undefined" && process.env.REACT_APP_SOCKET_URL) || "https://microservices-mu.vercel.app";
 function authHeaders() { return { "Content-Type": "application/json", Authorization: "Bearer " + localStorage.getItem("token") }; }
 function getUser() { try { return JSON.parse(localStorage.getItem("user")); } catch { return null; } }
 const PLACEHOLDER = "https://placehold.co/48x48/e2e8f0/94a3b8?text=P";
@@ -106,6 +108,215 @@ function Dashboard() {
   );
 }
 
+// ——— Comprehensive Seller Verification & Audit Modal ———
+function SellerVerificationModal({ seller, onClose, onVerified }) {
+  const [checks, setChecks] = useState({
+    gstn: true,
+    identity: true,
+    contact: true,
+    address: true
+  });
+  const [rejectionNote, setRejectionNote] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  const toggleCheck = (key, val) => {
+    setChecks(prev => ({ ...prev, [key]: val }));
+  };
+
+  const allPassed = Object.values(checks).every(Boolean);
+
+  const handleDecision = async (status) => {
+    setSubmitting(true);
+    setError("");
+    try {
+      const res = await fetch(`${API}/users/${seller._id}/verify`, {
+        method: "PUT",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          status,
+          reason: rejectionNote,
+          checklist: checks
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Failed to process verification");
+      if (onVerified) onVerified(seller._id, data.data || { isVerified: status === "approved" });
+      onClose();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const formatAddress = (addr) => {
+    if (!addr) return "Not provided";
+    if (typeof addr === "string") return addr;
+    const parts = [addr.street, addr.city, addr.state, addr.postalCode, addr.country].filter(Boolean);
+    return parts.length > 0 ? parts.join(", ") : "Not provided";
+  };
+
+  const checklistItems = [
+    {
+      key: "gstn",
+      title: "1. GSTN Tax Identification",
+      desc: `Check registered GSTN: ${seller.gstn || "No GSTN provided"}`
+    },
+    {
+      key: "identity",
+      title: "2. Business Identity & Profile",
+      desc: `Verify legal business name: "${seller.name}" and account details`
+    },
+    {
+      key: "contact",
+      title: "3. Contact & Phone Verification",
+      desc: `Verify contact email (${seller.email}) and phone (${seller.phone || "Not provided"})`
+    },
+    {
+      key: "address",
+      title: "4. Physical Warehouse / Address",
+      desc: `Verify dispatch address: ${formatAddress(seller.address)}`
+    }
+  ];
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="verify-modal-box" onClick={e => e.stopPropagation()}>
+        <div className="modal-header">
+          <div>
+            <h3 style={{ margin: 0, fontSize: "1.1rem" }}>🏪 Seller Verification & Activation Audit</h3>
+            <small style={{ color: "#64748b" }}>Seller ID: {seller._id} • Role: {seller.role}</small>
+          </div>
+          <button className="modal-close" onClick={onClose}>✕</button>
+        </div>
+
+        <div className="modal-body" style={{ padding: "20px" }}>
+          {error && <div className="alert alert-error">{error}</div>}
+
+          {/* Seller Information Cards */}
+          <div className="verify-info-grid">
+            <div className="verify-info-item">
+              <span className="verify-info-label">Seller / Business Name</span>
+              <span className="verify-info-val">{seller.name}</span>
+            </div>
+            <div className="verify-info-item">
+              <span className="verify-info-label">Registered Email</span>
+              <span className="verify-info-val">{seller.email}</span>
+            </div>
+            <div className="verify-info-item">
+              <span className="verify-info-label">GSTN Number</span>
+              <span className="verify-info-val" style={{ fontFamily: "monospace", color: "#6366f1" }}>{seller.gstn || "N/A"}</span>
+            </div>
+            <div className="verify-info-item">
+              <span className="verify-info-label">Phone Contact</span>
+              <span className="verify-info-val">{seller.phone || "N/A"}</span>
+            </div>
+            <div className="verify-info-item" style={{ gridColumn: "span 2" }}>
+              <span className="verify-info-label">Physical Business Address</span>
+              <span className="verify-info-val">{formatAddress(seller.address)}</span>
+            </div>
+            <div className="verify-info-item">
+              <span className="verify-info-label">Current Status</span>
+              <span className="verify-info-val">
+                {seller.isVerified ? (
+                  <span className="badge badge-success">✓ Active & Verified</span>
+                ) : (
+                  <span className="badge badge-warning">⏳ Pending Audit</span>
+                )}
+              </span>
+            </div>
+            <div className="verify-info-item">
+              <span className="verify-info-label">Applied On</span>
+              <span className="verify-info-val">{seller.createdAt ? new Date(seller.createdAt).toLocaleString() : "N/A"}</span>
+            </div>
+          </div>
+
+          <h4 style={{ margin: "0 0 10px 0", fontSize: "0.95rem", color: "#1e293b" }}>
+            Verification Audit Checklist (Select Tick ✓ or Reject ✕):
+          </h4>
+
+          {/* Interactive Checklist Cards */}
+          <div className="checklist-container">
+            {checklistItems.map(item => {
+              const passed = checks[item.key] === true;
+              const rejected = checks[item.key] === false;
+
+              return (
+                <div key={item.key} className={`checklist-card ${passed ? "passed" : rejected ? "rejected" : ""}`}>
+                  <div>
+                    <strong style={{ fontSize: "0.88rem", display: "block", color: "#1e293b" }}>{item.title}</strong>
+                    <small style={{ color: "#64748b", fontSize: "0.8rem" }}>{item.desc}</small>
+                  </div>
+                  <div className="check-toggle-group">
+                    <button
+                      type="button"
+                      className={`btn-tick ${passed ? "active" : ""}`}
+                      onClick={() => toggleCheck(item.key, true)}
+                      title="Mark Criteria as Verified"
+                    >
+                      ✓ Pass
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn-reject ${rejected ? "active" : ""}`}
+                      onClick={() => toggleCheck(item.key, false)}
+                      title="Mark Criteria as Failed / Rejected"
+                    >
+                      ✕ Reject
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Rejection Note if any check rejected */}
+          {!allPassed && (
+            <div style={{ marginTop: "10px" }}>
+              <label style={{ fontSize: "0.82rem", fontWeight: 700, color: "#b91c1c" }}>
+                Rejection Reason / Required Re-submissions:
+              </label>
+              <textarea
+                className="form-control"
+                rows={2}
+                placeholder="Explain why verification failed (e.g., Invalid GSTN document, address unverified)..."
+                value={rejectionNote}
+                onChange={e => setRejectionNote(e.target.value)}
+                style={{ marginTop: "4px", borderColor: "#fca5a5" }}
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="modal-footer" style={{ background: "#f8fafc", gap: "10px" }}>
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={submitting}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn btn-danger"
+            disabled={submitting}
+            onClick={() => handleDecision("rejected")}
+            style={{ background: "#ef4444", borderColor: "#ef4444" }}
+          >
+            {submitting ? "Processing..." : "✕ Reject Application"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-success"
+            disabled={submitting}
+            onClick={() => handleDecision("approved")}
+            style={{ background: "#10b981", borderColor: "#10b981" }}
+          >
+            {submitting ? "Activating..." : "✓ Final Approve for Activation"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ——— User Management ———
 function Users() {
   const [users, setUsers] = useState([]);
@@ -113,6 +324,7 @@ function Users() {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
   const [actionLoading, setActionLoading] = useState(null);
+  const [reviewSeller, setReviewSeller] = useState(null);
 
   const fetchUsers = useCallback(() => {
     setLoading(true);
@@ -130,9 +342,42 @@ function Users() {
 
   useEffect(() => { fetchUsers(); }, [fetchUsers]);
 
+  // Real-time synchronization for instant approval and block across all active admin sessions
+  useEffect(() => {
+    let socket;
+    try {
+      socket = io(SOCKET_URL, {
+        transports: ["websocket", "polling"],
+        reconnectionAttempts: 5
+      });
+
+      socket.on("user_verified", (payload) => {
+        if (payload?.userId) {
+          setUsers(prev => prev.map(u => u._id === payload.userId ? { ...u, isVerified: payload.isVerified } : u));
+        }
+      });
+
+      socket.on("user_blocked", (payload) => {
+        if (payload?.userId) {
+          setUsers(prev => prev.map(u => u._id === payload.userId ? { ...u, isBlocked: true } : u));
+        }
+      });
+
+      socket.on("user_unblocked", (payload) => {
+        if (payload?.userId) {
+          setUsers(prev => prev.map(u => u._id === payload.userId ? { ...u, isBlocked: false } : u));
+        }
+      });
+    } catch {}
+
+    return () => {
+      if (socket) socket.disconnect();
+    };
+  }, []);
+
   const verifyUser = async (id) => {
     setActionLoading(id);
-    await fetch(`${API}/users/${id}/verify`, { method: "PUT", headers: authHeaders() }).catch(() => {});
+    await fetch(`${API}/users/${id}/verify`, { method: "PUT", headers: authHeaders(), body: JSON.stringify({ status: "approved" }) }).catch(() => {});
     fetchUsers();
     setActionLoading(null);
   };
@@ -192,7 +437,7 @@ function Users() {
                     <td><span className={`badge badge-${u.role === "admin" ? "warning" : u.role === "seller" ? "primary" : "success"}`}>{u.role}</span></td>
                     <td>
                       {u.isBlocked && <span className="badge badge-danger">Blocked</span>}
-                      {u.role === "seller" && !u.isVerified && !u.isBlocked && <span className="badge badge-warning">Pending</span>}
+                      {u.role === "seller" && !u.isVerified && !u.isBlocked && <span className="badge badge-warning">Pending Audit</span>}
                       {!u.isBlocked && (u.role !== "seller" || u.isVerified) && <span className="badge badge-success">Active</span>}
                     </td>
                     <td><span className="gstn-text">{u.gstn || "—"}</span></td>
@@ -200,7 +445,14 @@ function Users() {
                     <td>
                       <div className="action-btns">
                         {u.role === "seller" && !u.isVerified && (
-                          <button className="btn btn-success btn-xs" disabled={actionLoading === u._id} onClick={() => verifyUser(u._id)}>✓ Verify</button>
+                          <button
+                            className="btn btn-primary btn-xs"
+                            style={{ background: "#4f46e5", borderColor: "#4f46e5" }}
+                            onClick={() => setReviewSeller(u)}
+                            title="Open detailed seller info verification modal"
+                          >
+                            🔍 Review & Verify
+                          </button>
                         )}
                         {!u.isBlocked ? (
                           <button className="btn btn-danger btn-xs" disabled={actionLoading === u._id} onClick={() => blockUser(u._id)}>Block</button>
@@ -216,6 +468,17 @@ function Users() {
             {filtered.length === 0 && <p className="empty-msg">No users found.</p>}
           </div>
         </div>
+      )}
+
+      {/* Seller Verification Modal */}
+      {reviewSeller && (
+        <SellerVerificationModal
+          seller={reviewSeller}
+          onClose={() => setReviewSeller(null)}
+          onVerified={(uid, updated) => {
+            setUsers(prev => prev.map(u => u._id === uid ? { ...u, ...updated } : u));
+          }}
+        />
       )}
     </div>
   );

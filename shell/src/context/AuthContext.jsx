@@ -1,11 +1,26 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
+import { io } from "socket.io-client";
 
 const API = (typeof process !== "undefined" && process.env.REACT_APP_API_URL) || "https://microservices-mu.vercel.app/api";
+const SOCKET_URL = (typeof process !== "undefined" && process.env.REACT_APP_SOCKET_URL) || "https://microservices-mu.vercel.app";
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const userRef = useRef(user);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  const logout = useCallback(() => {
+    localStorage.removeItem("token");
+    localStorage.removeItem("user");
+    localStorage.removeItem("cart");
+    setUser(null);
+    window.dispatchEvent(new CustomEvent("auth-change"));
+  }, []);
 
   const syncFromStorage = useCallback(() => {
     const stored = localStorage.getItem("token");
@@ -23,6 +38,78 @@ export function AuthProvider({ children }) {
     window.addEventListener("auth-change", syncFromStorage);
     return () => window.removeEventListener("auth-change", syncFromStorage);
   }, [syncFromStorage]);
+
+  // Global fetch response interceptor for immediate blocked account logout
+  useEffect(() => {
+    const originalFetch = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await originalFetch(...args);
+      if (response.status === 403) {
+        try {
+          const clone = response.clone();
+          const data = await clone.json();
+          if (data && data.isBlocked) {
+            logout();
+            alert("⚠️ Your account has been suspended/blocked by an administrator. You have been logged out.");
+            window.location.href = "/login";
+          }
+        } catch {}
+      }
+      return response;
+    };
+
+    return () => {
+      window.fetch = originalFetch;
+    };
+  }, [logout]);
+
+  // Real-time WebSocket listener for instant block logout and approval updates
+  useEffect(() => {
+    const uid = user?._id || user?.id;
+    if (!uid) return;
+
+    let socket;
+    try {
+      socket = io(SOCKET_URL, {
+        transports: ["websocket", "polling"],
+        reconnectionAttempts: 5
+      });
+
+      socket.on("user_blocked", (payload) => {
+        if (payload?.userId === uid) {
+          logout();
+          alert("⚠️ Your account has been blocked by an administrator. You have been logged out.");
+          window.location.href = "/login";
+        }
+      });
+
+      socket.on("user_verified", (payload) => {
+        if (payload?.userId === uid) {
+          const updated = {
+            ...(userRef.current || {}),
+            isVerified: payload.isVerified,
+            verificationStatus: payload.status
+          };
+          localStorage.setItem("user", JSON.stringify(updated));
+          setUser(updated);
+          window.dispatchEvent(new CustomEvent("auth-change"));
+          window.dispatchEvent(new CustomEvent("user-change"));
+
+          if (payload.isVerified) {
+            alert("🎉 Your seller account has been verified and activated! You can now list and manage products.");
+          } else {
+            alert("⚠️ Your seller verification was rejected: " + (payload.reason || "Please contact administrator."));
+          }
+        }
+      });
+    } catch (err) {
+      console.warn("Auth socket error:", err);
+    }
+
+    return () => {
+      if (socket) socket.disconnect();
+    };
+  }, [user?._id, user?.id, logout]);
 
   const login = useCallback(async (email, password) => {
     const res = await fetch(`${API}/auth/login`, {
@@ -53,13 +140,6 @@ export function AuthProvider({ children }) {
     localStorage.setItem("user", JSON.stringify(u));
     setUser(u);
     return data;
-  }, []);
-
-  const logout = useCallback(() => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("user");
-    localStorage.removeItem("cart");
-    setUser(null);
   }, []);
 
   const getToken = () => localStorage.getItem("token");
