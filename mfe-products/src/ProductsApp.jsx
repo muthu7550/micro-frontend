@@ -2,7 +2,8 @@ import React, { useEffect, useState, useCallback, useRef } from "react";
 import { Routes, Route, useNavigate, useParams } from "react-router-dom";
 import "./products.css";
 
-const API = "http://localhost:5000/api";
+const API = (typeof process !== "undefined" && process.env.REACT_APP_API_URL)
+  || (typeof window !== "undefined" && window.location.hostname === "localhost" ? "http://localhost:5000/api" : "https://microservices-mu.vercel.app/api");
 const PLACEHOLDER = "https://placehold.co/400x400/e2e8f0/94a3b8?text=No+Image";
 
 function getToken() { return localStorage.getItem("token"); }

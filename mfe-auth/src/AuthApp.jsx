@@ -2,7 +2,8 @@ import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import "./auth.css";
 
-const API = "http://localhost:5000/api";
+const API = (typeof process !== "undefined" && process.env.REACT_APP_API_URL)
+  || (typeof window !== "undefined" && window.location.hostname === "localhost" ? "http://localhost:5000/api" : "https://microservices-mu.vercel.app/api");
 
 // Reusable client-side image compression to base64 Data URL
 function compressImageFile(file, maxWidth = 500, maxHeight = 500, quality = 0.8) {

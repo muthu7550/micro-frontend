@@ -2,7 +2,8 @@ import React, { useEffect, useState, useCallback } from "react";
 import { Routes, Route, NavLink, useNavigate } from "react-router-dom";
 import "./admin.css";
 
-const API = "http://localhost:5000/api";
+const API = (typeof process !== "undefined" && process.env.REACT_APP_API_URL)
+  || (typeof window !== "undefined" && window.location.hostname === "localhost" ? "http://localhost:5000/api" : "https://microservices-mu.vercel.app/api");
 function authHeaders() { return { "Content-Type": "application/json", Authorization: "Bearer " + localStorage.getItem("token") }; }
 function getUser() { try { return JSON.parse(localStorage.getItem("user")); } catch { return null; } }
 const PLACEHOLDER = "https://placehold.co/48x48/e2e8f0/94a3b8?text=P";

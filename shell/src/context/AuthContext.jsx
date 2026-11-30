@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
 
-const API = "http://localhost:5000/api";
+const API = (typeof process !== "undefined" && process.env.REACT_APP_API_URL)
+  || (typeof window !== "undefined" && window.location.hostname === "localhost" ? "http://localhost:5000/api" : "https://microservices-mu.vercel.app/api");
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {

@@ -2,7 +2,8 @@ import React, { useState, useEffect, useCallback } from "react";
 import { Routes, Route, useNavigate } from "react-router-dom";
 import "./orders.css";
 
-const API = "http://localhost:5000/api";
+const API = (typeof process !== "undefined" && process.env.REACT_APP_API_URL)
+  || (typeof window !== "undefined" && window.location.hostname === "localhost" ? "http://localhost:5000/api" : "https://microservices-mu.vercel.app/api");
 const PLACEHOLDER = "https://placehold.co/80x80/e2e8f0/94a3b8?text=P";
 function getToken() { return localStorage.getItem("token"); }
 function authHeaders() { return { "Content-Type": "application/json", Authorization: "Bearer " + getToken() }; }
