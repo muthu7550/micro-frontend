@@ -28,10 +28,10 @@ module.exports = {
     new ModuleFederationPlugin({
       name: "shell",
       remotes: {
-        mfeAuth: `mfeAuth@${process.env.MFE_AUTH_URL || (isProd ? "https://micro-frontend-red.vercel.app/mfe-auth" : "http://localhost:3001")}/remoteEntry.js`,
-        mfeProducts: `mfeProducts@${process.env.MFE_PRODUCTS_URL || (isProd ? "https://micro-frontend-red.vercel.app/mfe-products" : "http://localhost:3002")}/remoteEntry.js`,
-        mfeOrders: `mfeOrders@${process.env.MFE_ORDERS_URL || (isProd ? "https://micro-frontend-red.vercel.app/mfe-orders" : "http://localhost:3003")}/remoteEntry.js`,
-        mfeAdmin: `mfeAdmin@${process.env.MFE_ADMIN_URL || (isProd ? "https://micro-frontend-red.vercel.app/mfe-admin" : "http://localhost:3004")}/remoteEntry.js`,
+        mfeAuth: `mfeAuth@${process.env.MFE_AUTH_URL || "https://micro-frontend-red.vercel.app/mfe-auth"}/remoteEntry.js`,
+        mfeProducts: `mfeProducts@${process.env.MFE_PRODUCTS_URL || "https://micro-frontend-red.vercel.app/mfe-products"}/remoteEntry.js`,
+        mfeOrders: `mfeOrders@${process.env.MFE_ORDERS_URL || "https://micro-frontend-red.vercel.app/mfe-orders"}/remoteEntry.js`,
+        mfeAdmin: `mfeAdmin@${process.env.MFE_ADMIN_URL || "https://micro-frontend-red.vercel.app/mfe-admin"}/remoteEntry.js`,
       },
       shared: {
         react: { singleton: true, requiredVersion: "^18.2.0" },
