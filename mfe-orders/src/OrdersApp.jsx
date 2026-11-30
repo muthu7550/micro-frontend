@@ -763,15 +763,26 @@ function MyOrders() {
 
   return (
     <div className="page">
-      <div className="page-header">
-        <h1 className="page-title">
-          {isSeller && tab === "customer_orders" ? "Customer Orders Received" : "My Orders"}
-        </h1>
-        <p className="page-subtitle">
-          {isSeller && tab === "customer_orders"
-            ? `${orderList.length} order(s) placed by customers for your products`
-            : `${orderList.length} personal order(s) placed`}
-        </p>
+      <div className="page-header" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
+        <div>
+          <h1 className="page-title">
+            {isSeller && tab === "customer_orders" ? "Customer Orders Received" : "My Orders"}
+          </h1>
+          <p className="page-subtitle">
+            {isSeller && tab === "customer_orders"
+              ? `${orderList.length} order(s) placed by customers for your products`
+              : `${orderList.length} personal order(s) placed`}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          className="btn btn-primary"
+          style={{ background: "#4f46e5", borderColor: "#4f46e5", display: "inline-flex", alignItems: "center", gap: "8px", borderRadius: "24px", padding: "10px 20px" }}
+          onClick={() => setActiveSupportOrder({ _id: "GEN_SUPPORT", items: [{ name: "ShopZone Support & Assistance" }] })}
+        >
+          💬 24/7 AI & Live Agent Support
+        </button>
       </div>
 
       {errorMsg && (
@@ -938,10 +949,10 @@ function MyOrders() {
                   </div>
                 )}
 
-                {/* Post-Delivery Customer Actions: Rating & Help Support / Raise Complaint */}
-                {o.status === "DELIVERED" && (!isSeller || tab === "my_purchases") && (
+                {/* Customer Actions: Rating & Help Support / Raise Complaint */}
+                {(!isSeller || tab === "my_purchases") && (
                   <div className="order-delivered-actions" style={{ marginTop: "14px", paddingTop: "12px", borderTop: "1px dashed #e2e8f0", display: "flex", gap: "10px", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
-                    <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                    <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
                       {reviewsMap[o._id] ? (
                         <span style={{ fontSize: "0.85rem", color: "#f59e0b", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: "4px" }}>
                           {"⭐".repeat(reviewsMap[o._id].rating)} ({reviewsMap[o._id].rating}/5)
@@ -955,6 +966,20 @@ function MyOrders() {
                           onClick={() => setActiveReviewOrder(o)}
                         >
                           ⭐ Rate & Review Product
+                        </button>
+                      )}
+
+                      {/* Quick mark delivered option for testing post-delivery flow */}
+                      {o.status !== "DELIVERED" && o.status !== "CANCELLED" && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ color: "#059669", borderColor: "#a7f3d0", fontSize: "0.78rem" }}
+                          disabled={updatingId === o._id}
+                          onClick={() => handleUpdateStatus(o._id, "DELIVERED")}
+                          title="Click to simulate product delivery"
+                        >
+                          ✅ Mark Delivered
                         </button>
                       )}
                     </div>
@@ -1027,7 +1052,8 @@ function ReviewModal({ order, onClose, onReviewSubmitted }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
-  const firstItem = order.items?.[0] || {};
+  const firstItem = order?.items?.[0] || {};
+  const resolvedOrderId = order?._id || `ORD-${Date.now().toString().slice(-6)}`;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -1038,8 +1064,8 @@ function ReviewModal({ order, onClose, onReviewSubmitted }) {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({
-          orderId: order._id,
-          productId: firstItem.productId || "",
+          orderId: resolvedOrderId,
+          productId: firstItem.productId || firstItem._id || "",
           productName: firstItem.name || "Delivered Product",
           rating,
           comment
@@ -1047,7 +1073,7 @@ function ReviewModal({ order, onClose, onReviewSubmitted }) {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Failed to submit review");
-      onReviewSubmitted(order._id, data.data);
+      if (onReviewSubmitted) onReviewSubmitted(resolvedOrderId, data.data);
       onClose();
     } catch (err) {
       setError(err.message);
@@ -1125,18 +1151,19 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
   const [error, setError] = useState("");
   const messagesEndRef = useRef(null);
 
-  const firstItem = order.items?.[0] || {};
-  const productName = firstItem.name || "Delivered Product";
+  const firstItem = order?.items?.[0] || {};
+  const productName = firstItem?.name || "Delivered Product";
+  const resolvedOrderId = order?._id || `ORD-${Date.now().toString().slice(-6)}`;
 
   const fetchTicket = useCallback(async () => {
     try {
       const res = await fetch(`${API}/support/tickets/my`, { headers: authHeaders() });
       const data = await res.json();
       if (res.ok && Array.isArray(data.data)) {
-        const matching = data.data.find(t => t.orderId === order._id);
+        const matching = data.data.find(t => t.orderId === resolvedOrderId);
         if (matching) {
           setTicket(matching);
-          if (onTicketUpdated) onTicketUpdated(order._id, matching);
+          if (onTicketUpdated) onTicketUpdated(resolvedOrderId, matching);
         }
       }
     } catch (e) {
@@ -1144,7 +1171,7 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
     } finally {
       setLoading(false);
     }
-  }, [order._id, onTicketUpdated]);
+  }, [resolvedOrderId, onTicketUpdated]);
 
   useEffect(() => {
     fetchTicket();
@@ -1159,14 +1186,14 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
           .then(d => {
             if (d?.data) {
               setTicket(d.data);
-              if (onTicketUpdated) onTicketUpdated(order._id, d.data);
+              if (onTicketUpdated) onTicketUpdated(resolvedOrderId, d.data);
             }
           })
           .catch(() => {});
       }
     }, 3000);
     return () => clearInterval(timer);
-  }, [ticket?._id, order._id, onTicketUpdated]);
+  }, [ticket?._id, resolvedOrderId, onTicketUpdated]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -1181,8 +1208,8 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({
-          orderId: order._id,
-          productId: firstItem.productId || "",
+          orderId: resolvedOrderId,
+          productId: firstItem.productId || firstItem._id || "",
           productName,
           topic: selectedTopic,
           description: description || `Issue with delivered product: ${selectedTopic}`
@@ -1191,7 +1218,7 @@ function SupportDrawerModal({ order, user, onClose, onTicketUpdated }) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Failed to start support ticket");
       setTicket(data.data);
-      if (onTicketUpdated) onTicketUpdated(order._id, data.data);
+      if (onTicketUpdated) onTicketUpdated(resolvedOrderId, data.data);
     } catch (err) {
       setError(err.message);
     } finally {
